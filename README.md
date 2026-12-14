@@ -1,0 +1,265 @@
+# C1 Local Review
+
+Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Capture One 渲染，直接把相机写进 RAW 里的内嵌 JPEG 推给浏览器 / 安卓。
+
+解决的是 Capture Pilot 网页版"刷新慢"的问题：慢的根源是它每张图都让 Capture One 现场渲染全尺寸 JPEG，还带 `timestamp` 破缓存、用 base64 传输。这个服务把这三件事全部绕开。
+
+## 快速开始
+
+### 图形界面
+
+```powershell
+python gui.py
+```
+
+或双击 `C1LocalReview-v<版本>.exe`（免安装 Python）。
+
+界面里选文件夹、设端口，点 **▶ 启动**，下面会显示手机可访问的局域网地址；
+点 **打开浏览器** / **复制地址** 把手机接上。日志实时滚动，关窗口自动停服务。
+
+![控制面板](shot-gui.png)
+
+### 命令行
+
+```powershell
+python server.py --folder "D:\Shoot\2026-12-11\Capture" --port 6866
+```
+
+打包后的程序也支持无界面模式：
+
+```powershell
+C1LocalReview-v<版本>.exe --serve --folder "D:\Shoot\Capture" --port 6866
+```
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--folder` | 必填 | 要监听的文件夹或 Capture One 目录包 |
+| `--port` | 6866 | 端口 |
+| `--host` | 0.0.0.0 | 绑定地址，局域网访问必须 0.0.0.0 |
+| `--interval` | 0.6 | 目录扫描间隔（秒） |
+| `--depth` | 6 | 递归扫描的最大层数 |
+| `--quality` | 82 | JPEG 输出质量 |
+| `--all-images` | 关 | 连 JPG/TIFF/PNG 一起列出（默认只列相机 RAW） |
+| `--data` | `~/.c1-local-review` | 本地状态（旋转等）存储位置 |
+
+## 自动找会话（不用插件）
+
+点 **自动检测**：扫描系统的"图片 / 文档 / 桌面"（Windows 从注册表读真实位置，
+所以照片放在 D 盘也能找到），按以下顺序判断：
+
+| 情况 | 判断依据 | 结果 |
+|---|---|---|
+| **正在拍摄**（15 分钟内落盘） | 最新图片所在目录 | 那个目录 |
+| **打开着的 Session / Catalog** | 最近 2 小时被写过的文档，按**数据库修改时间**排序（越近越优先），并列时看最新图片时间 | 会话的 `Capture/`；目录的整个包 |
+| 只有一个旧文档 | 最新的 `*.cosessiondb` / `*.cocatalogdb` | 同上 |
+| 都判断不出来 | 最近 30 天内最新图片目录 | 那个目录；再不行留空，手动选 |
+
+> 以前按"图片数量"排序，结果是：一个 5000 张的旧 Catalog 会压过你刚开的新会话。
+> 现在按"Capture One 最近写了哪个数据库"判断，那个才是你正在用的文档。
+> 日志里会写明来源，例如 `自动检测: D:\Shoot\Capture（会话（2 个活跃文档））`。
+
+第三层是为"目录拍摄"准备的：Catalog 默认把联机拍摄的文件放在目录包内部，
+一旦你改过存储位置（引用式工作流，文件放在 `D:\Pictures\test` 这种外部目录），
+数据库里就没有可直接读的路径，所以改成**看哪里正在落盘**。
+
+勾上 **跟随当前会话**：运行中每 2.5 秒检查一次，换了会话或落盘目录就自动切换并重启服务。
+勾上 **启动时自动运行** 且文件夹为空时，启动后先自动检测，再直接开服务。
+
+服务端**递归扫描子目录**（默认 6 层），因为 Catalog 的导入结构是
+`Originals/<年>/<月>/<日>/<批次>/`，只扫一层会漏掉。
+
+## 打包（Windows）
+
+```powershell
+.\build.ps1
+```
+
+版本号只有一个来源：[version.py](version.py)。脚本读它，输出两个带版本号的产物：
+
+| 文件 | 说明 |
+|---|---|
+| `dist\C1LocalReview-v<版本>.exe` | 单文件，双击即用；启动时解压到 `%TEMP%` |
+| `dist\C1LocalReview-v<版本>-portable\` + `.zip` | 免解压目录版，**不写 TEMP、不复制自身**，受限电脑优先用这个 |
+
+**每个新版本的文件名都带版本号。**
+
+## macOS（Apple Silicon / M2）
+
+**PyInstaller 不能交叉编译**，`.app` 必须在 Mac 上生成（Windows 上打不出来）。
+
+```bash
+xcode-select --install        # 只需一次
+./build-macos.sh
+```
+
+脚本会建虚拟环境、装 Pillow/PyInstaller，产出
+`dist/C1LocalReview-v<版本>.app` 和 `dist/C1LocalReview-v<版本>-macos-arm64.zip`。
+
+前置条件：
+
+- macOS 12 或更新
+- Python 3.9+（python.org 的 universal2 安装包，或 Homebrew 的 arm64 Python）
+- 用 Homebrew Python 时先装 tkinter：`brew install python-tk`
+- 确认架构：`python3 -c "import platform; print(platform.machine())"` 要输出 `arm64`
+
+首次打开会被 Gatekeeper 拦一次：右键 → 打开，或
+`xattr -dr com.apple.quarantine /Applications/C1LocalReview-v<版本>.app`。
+系统问"是否允许接受传入网络连接"时选**允许**，否则手机连不上。
+
+也可以用 `.github/workflows/build-macos.yml` 在 GitHub 的 `macos-14`（Apple Silicon）
+上构建，推 `v*` 标签即可下载产物。
+
+> 未签名/公证的 app 在别人机器上仍会被拦。对外分发需要 Apple Developer ID + 公证。
+
+## 预览来源
+
+固定使用**相机写进 RAW 的内嵌 JPEG**（颜色就是相机渲染，最快，不依赖 Capture One）。
+界面不再提供切换。
+
+> Nikon 的 HE / HE*（Zf、Z8、Z9 的“高效压缩”）只嵌了 160×120 缩略图，
+> 这类文件会很小；想根本解决，请在相机里改用“无损压缩”。
+
+## 功能
+
+- 新文件进目录后约 0.6 秒出现在页面（SSE 推送，不用刷新）
+- 直出预览：抽取 RAW 内嵌 JPEG，单张几十毫秒，**不受 Capture One 渲染速度限制**
+- **默认只显示相机 RAW**（DNG / CR3 / ARW / RW2 / NEF / RAF / ORF / PEF …），
+  JPG、TIFF、PNG 不列出；需要时取消勾选"只显示 RAW"，或命令行加 `--all-images`
+- 递归扫描子目录（默认 6 层），Catalog 的 `Originals/年/月/日/批次/` 也能读到
+- 已验证的 RAW：Sony ARW、Panasonic RW2、Fujifilm RAF（GFX100，按 RAF 文件头定位预览，
+  不扫描 100 MB 压缩数据）
+- 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
+- **触屏手势**：全屏里**左滑下一张、右滑上一张**；放大后用单指拖动平移，双指捏合缩放
+- **方向修正**：内嵌 JPEG 的 EXIF 方向优先，没有就用 RAW 的 TIFF 方向（0x0112）；
+  两种预览模式走同一套规则
+- **手动旋转**：查看器里 `↺` / `↻`（键盘 `[` `]`），按图保存，任何歪的图都能转正
+  （适马 X3F 没有可读的方向信息，只能手动）
+- 按名称或时间排序
+- **跟随模式**：自动切到最新拍摄的那张；查看器里也有「跟随」按钮——
+  手动翻到非最新一张会自动熄灭，再点亮就跳回最新并继续跟随
+- **开机自启**：勾选后写入 `HKCU\...\Run`，取消勾选即移除；启动后按"自动开服务"直接开拍
+- 记住窗口位置和大小
+- PWA，可安装到安卓桌面
+
+## 为什么不做成 Capture One 插件
+
+Capture One 确实有[开发者门户和插件 SDK](https://www.captureone.com/en/partnerships/developer)，但它的插件是**文件进、文件出**型：
+插件在导出或导入时拿到一批文件路径，处理完回报状态。它**拿不到当前会话路径、拿不到目录树、
+拿不到选中的图，也给不了自己的窗口**。所以"插件自动指定拍摄文件夹"这件事，插件接口本身做不到。
+
+反过来看，这件事根本不需要插件：Session 是带 `*.cosessiondb` 的文件夹，Catalog 是带
+`*.cocatalogdb` 的目录包，Capture One 工作时会不断更新它们。读文件系统比插件更稳：
+不依赖未公开 SDK、不用申请、不会随版本失效。
+
+## 限制（诚实版）
+
+- **预览是直出**，不含 Capture One 的调色、裁剪。要成片效果需要另接导出流程。
+- **跟随的是"最新文件"**，不是"摄影师当前选中哪张"。后者需要 Mac 上的 AppleScript 桥。
+- **内嵌预览的分辨率取决于相机**：Panasonic RW2 是 1920×1440，Sony ARW 常见 1616×1080。
+  全屏放大就到这个上限，不是程序压缩的。
+- CR3 等新容器的内嵌 JPEG 抽取是尽力而为，个别机型可能失败（失败时界面会留空并记日志）。
+- 单机服务，适合一个拍摄现场；不做多机同步。
+- macOS 版未签名，首次打开需要手动放行。
+
+## 与 Live for Studio 的差距
+
+| 功能 | 本服务 | Live for Studio |
+|---|---|---|
+| 局域网、不上云 | ✅ | ✅ |
+| 推送式、无需刷新 | ✅ | ✅ |
+| 网格/全屏/缩放 | ✅ | ✅ |
+| 跟随最新拍摄 | ✅ | ✅ |
+| 跟随摄影师当前选中 | ❌（需 Mac 桥） | ✅ |
+| 带调色的成片预览 | ❌（直出） | ✅ |
+| 评分回写 Capture One | ❌（Windows） | ✅ |
+| 平台 | Windows / macOS / 任意浏览器 | iPad |
+
+## 接 Capture One 的方式
+
+**Session**：`--folder` 指向该 Session 的 `Capture` 子目录。
+
+```
+2026-12-11_Shoot/
+  Capture/     ← 监听这里
+  Selects/
+  Output/
+  Trash/
+```
+
+**Catalog**：直接指向目录包本身（`名字.cocatalog` 所在的文件夹）。
+
+- 默认联机位置：文件在包内 `Capture/`
+- 导入的照片：文件在包内 `Originals/<年>/<月>/<日>/<批次>/`
+- 引用式工作流：文件在你指定的外部目录，靠"最近落盘"判断
+
+服务递归扫描，所以指向目录包即可覆盖以上所有位置。
+
+## 故障排查
+
+### 提示需要以管理员身份运行
+
+v1.0.2 起服务与界面跑在**同一进程**，不再复制自身（杀软最容易误判的行为），也避免写 `%TEMP%` 解压。
+若仍然必须管理员才能启动，通常是：
+
+1. **文件夹权限**：当前用户对拍摄目录没有读取权限。程序会直接弹窗说明。
+2. **杀软拦截**：换 `-portable` 目录版，并把整个目录加入白名单。
+
+点 **打开日志**：日志记录是否管理员、exe 路径、文件夹、端口、启动结果。
+
+### Defender / SmartScreen 拦了一下
+
+程序没有代码签名，Windows 会当成“未知来源”。分两种情况：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 第一次运行弹“Windows 已保护你的电脑” | SmartScreen，未签名 | 点“更多信息 → 仍要运行”，或右键 exe → 属性 → 解除锁定 |
+| 每次启动都卡几秒、风扇转 | 单文件版解压到 TEMP，Defender 实时扫描 34 MB | 用 **portable 目录版**，或加排除项（见下） |
+| 直接报毒/删文件 | 启发式误报（PyInstaller 常见） | 加排除项 + 向微软提交误报 |
+
+**加排除项**（管理员 PowerShell，一次即可）：
+
+```powershell
+cd c1-local-review\tools
+.\add-defender-exclusion.ps1
+```
+
+它会把程序目录、`%TEMP%\C1LocalReview`、`%LOCALAPPDATA%\C1LocalReview` 加入 Defender 排除列表。
+撤销加 `-Remove`。
+
+**根治**只能做代码签名：买一张代码签名证书（OV/EV），用 `signtool` 签 exe，
+SmartScreen 立刻不再提示，杀软误报也会大幅减少。这一步需要证书，我没法代做。
+
+如果确实被报毒，可以在 https://www.microsoft.com/en-us/wdsi/filesubmission
+提交文件申诉，通常几天内会解除误报。
+
+### 手机能连上，别的设备打不开
+
+几乎都是 **Windows 防火墙拦了入站连接**，而不是程序没启动。判断方法：
+
+- 本机浏览器打开 `http://127.0.0.1:6866` 正常，但手机打开 `http://192.168.x.x:6866` 转圈 → 防火墙
+- 以管理员身份运行就正常 → 也是防火墙（管理员运行时系统会弹“允许访问”）
+
+用管理员 PowerShell 放行一次：
+
+```powershell
+cd c1-local-review\tools
+.\add-firewall-rule.ps1 -Port 6866
+```
+
+撤销：`.\add-firewall-rule.ps1 -Remove`。
+
+注意：脚本只对 **专用(Private)/域(Domain)** 网络放行。如果你的 Wi-Fi 被识别成
+“公用(Public)”，需要在「设置 → 网络和 Internet → 属性」里改成专用，否则仍然连不上。
+
+### 升级后画面还是旧的
+
+图片 URL 里带了**渲染版本号**（`r=`），服务端换了渲染逻辑，URL 就变，浏览器不会再用旧缓存。
+页面右上角还有 **刷新** 按钮；Service Worker 也改成了网络优先，升级后打开就是新版。
+
+如果仍看到旧图，先点刷新；还不行就用 `Ctrl+F5`（手机上是清站点数据）。
+
+### 放了新照片但客户端没刷新
+
+1. 确认监听的是**目录包**（或 Session 的 `Capture`），服务递归扫描 6 层。
+2. 看界面日志有没有 `[watch] +1`。有就是服务看到了，问题在预览或网络；没有就是文件不在监听范围内。
+3. 客户端顶部出现红色"连接断开"提示时，服务重启后会自动重连并补拉列表。

@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""c1-local-review
+
+A tiny LAN review server for Capture One shoots.
+
+- Watches a folder (Capture One Session "Capture" folder, or any export folder).
+- Serves the camera's embedded JPEG previews immediately (no Capture One render).
+- Pushes new frames to any browser/PWA on the local network over SSE.
+- Keeps star ratings and colour tags in a local JSON store.
+
+No internet, no cloud, no Capture One scripting required.
+"""
+import argparse
+import hashlib
+import json
+import mimetypes
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+import os
+import queue
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+import preview
+from version import __version__
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(ROOT, "static")
+
+SIZES = {"thumb": 360, "grid": 1200, "full": 2560}
+
+state_lock = threading.RLock()
+items = {}          # id -> {"id","name","rel","size","mtime","rating","color"}
+latest_id = [None]
+clients = set()     # queues of dict events
+last_error = [None]
+image_cache = {}    # (id, mtime, size) -> bytes
+image_order = []
+CACHE_MAX = 240
+
+cfg = argparse.Namespace()
+
+_log_target = [None]
+
+
+def log(*parts):
+    """Write a log line to the file given by --log, else to stdout.
+
+    A windowed executable has no usable stdout, so the GUI always passes a
+    log file and tails it.
+    """
+    msg = " ".join(str(p) for p in parts)
+    if _log_target[0]:
+        try:
+            with open(_log_target[0], "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+            return
+        except Exception:
+            pass
+    try:
+        print(msg, flush=True)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- persistence
+def ratings_path():
+    tag = hashlib.sha1(os.path.abspath(cfg.folder).encode("utf-8")).hexdigest()[:10]
+    return os.path.join(cfg.data, tag + ".json")
+
+
+def load_ratings():
+    try:
+        with open(ratings_path(), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_ratings():
+    os.makedirs(cfg.data, exist_ok=True)
+    data = {k: {"rating": v.get("rating", 0), "color": v.get("color", 0),
+                "rotate": v.get("rotate", 0), "seen": v.get("seen", 0)}
+            for k, v in items.items()}
+    tmp = ratings_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=0)
+    os.replace(tmp, ratings_path())
+
+
+# ---------------------------------------------------------------------- events
+def broadcast(event):
+    dead = []
+    for q in clients:
+        try:
+            q.put_nowait(event)
+        except queue.Full:
+            dead.append(q)
+    for q in dead:
+        clients.discard(q)
+
+
+def snapshot():
+    with state_lock:
+        return {
+            "type": "snapshot",
+            "folder": os.path.basename(os.path.abspath(cfg.folder)) or cfg.folder,
+            "latest": latest_id[0],
+            "rev": preview.RENDER_REV,
+            "version": __version__,
+            "items": [items[i] for i in sorted(items, key=lambda k: items[k]["name"].lower())],
+        }
+
+
+# --------------------------------------------------------------------- watcher
+SKIP_DIRS = {"cache", "adjustments", "proxies", "previews", "trash", "$recycle.bin"}
+
+
+def iter_images(root, max_depth=6):
+    """Yield DirEntry for every image of the configured kind under root.
+
+    Capture One puts managed catalog imports in
+    `Originals/<year>/<month>/<day>/<batch>/`, so a single-directory scan is
+    not enough. Cache and adjustment folders are skipped: they only hold
+    proxies, not the user's photos.
+
+    By default only camera RAW files are served: exported JPEG/TIFF next to a
+    shoot would otherwise clutter the grid with duplicates.
+    """
+    exts = cfg.exts
+    root = os.path.abspath(root)
+    stack = [(root, 0)]
+    while stack:
+        path, depth = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file():
+                            if os.path.splitext(entry.name)[1].lower() in exts:
+                                yield entry
+                        elif entry.is_dir() and depth < max_depth \
+                                and not entry.name.startswith(".") \
+                                and entry.name.lower() not in SKIP_DIRS:
+                            stack.append((entry.path, depth + 1))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def scan_once(first=False):
+    found = {}
+    try:
+        with os.scandir(cfg.folder):
+            pass
+        last_error[0] = None
+    except PermissionError as exc:
+        last_error[0] = "无权读取文件夹：%s" % exc
+        log("[watch] permission denied:", exc)
+        return
+    except OSError as exc:
+        last_error[0] = "无法读取文件夹：%s" % exc
+        log("[watch] cannot read folder:", exc)
+        return
+    for entry in iter_images(cfg.folder, cfg.depth):
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        rel = os.path.relpath(entry.path, cfg.folder)
+        iid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:16]
+        found[iid] = {"id": iid, "name": entry.name, "rel": rel,
+                      "size": st.st_size, "mtime": st.st_mtime}
+
+    added, changed, removed = [], [], []
+    with state_lock:
+        for iid, info in found.items():
+            cur = items.get(iid)
+            if cur is None:
+                info["rating"] = 0
+                info["color"] = 0
+                info["rotate"] = 0
+                # "Latest" means newest arrival: a photo copied in from an old
+                # card keeps its camera timestamp, so compare arrival time too.
+                info["seen"] = info["mtime"] if first else time.time()
+                items[iid] = info
+                added.append(info)
+            elif (cur["size"], cur["mtime"]) != (info["size"], info["mtime"]):
+                cur.update(size=info["size"], mtime=info["mtime"])
+                changed.append(cur)
+        for iid in list(items):
+            if iid not in found:
+                removed.append(items.pop(iid))
+
+        if items:
+            latest_id[0] = max(
+                items.values(),
+                key=lambda it: max(it.get("seen") or 0, it["mtime"]))["id"]
+
+    if first:
+        return
+    for info in added:
+        broadcast({"type": "added", "item": info})
+    for info in changed:
+        broadcast({"type": "updated", "item": info})
+    for info in removed:
+        broadcast({"type": "removed", "id": info["id"]})
+    if added:
+        broadcast({"type": "latest", "id": latest_id[0]})
+    if added or changed or removed:
+        log("[watch] +%d ~%d -%d" % (len(added), len(changed), len(removed)))
+
+
+_stop_event = threading.Event()
+_watcher_generation = [0]
+
+
+def watch_loop(generation):
+    # A restart clears _stop_event, so the generation also has to match:
+    # otherwise the previous watcher would come back to life and double-report.
+    while not _stop_event.is_set() and generation == _watcher_generation[0]:
+        try:
+            scan_once()
+        except Exception as exc:  # keep the watcher alive
+            log("[watch] error:", exc)
+        _stop_event.wait(cfg.interval)
+
+
+# ---------------------------------------------------------------------- images
+def get_image(item, kind):
+    rotate = int(item.get("rotate") or 0)
+    key = (item["id"], item["mtime"], kind, rotate)
+    with state_lock:
+        if key in image_cache:
+            return image_cache[key]
+    path = os.path.join(cfg.folder, item["rel"])
+    data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
+    with state_lock:
+        if len(image_order) >= CACHE_MAX:
+            old = image_order.pop(0)
+            image_cache.pop(old, None)
+        image_cache[key] = data
+        image_order.append(key)
+    return data
+
+
+# ---------------------------------------------------------------------- server
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code=200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path)
+        qs = parse_qs(parsed.query)
+
+        if path == "/api/state":
+            return self._json(snapshot())
+        if path == "/api/health":
+            return self._json({"ok": last_error[0] is None, "items": len(items),
+                               "version": __version__, "error": last_error[0],
+                               "preview": cfg.preview_source})
+        if path == "/events":
+            return self.stream_events()
+        if path.startswith("/img/"):
+            iid = path[len("/img/"):]
+            with state_lock:
+                item = items.get(iid)
+            if not item:
+                return self._send(404, b"not found")
+            try:
+                data = get_image(item, (qs.get("s") or ["grid"])[0])
+            except Exception as exc:
+                log("[img] error", item["name"], exc)
+                return self._send(500, b"render failed")
+            return self._send(200, data, "image/jpeg", {
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "ETag": '"%s-%s"' % (iid, int(item["mtime"])),
+            })
+        if path == "/":
+            path = "/index.html"
+        return self.serve_static(path)
+
+    def serve_static(self, path):
+        full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
+        if not full.startswith(STATIC) or not os.path.isfile(full):
+            return self._send(404, b"not found")
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        with open(full, "rb") as f:
+            body = f.read()
+        cache = "no-cache" if full.endswith((".html", ".webmanifest", "sw.js")) \
+            else "public, max-age=3600"
+        self._send(200, body, ctype, {"Cache-Control": cache})
+
+    def stream_events(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        q = queue.Queue(maxsize=512)
+        clients.add(q)
+        try:
+            self.wfile.write(b"retry: 2000\n\n")
+            self.wfile.write(b"data: " + json.dumps(snapshot(), ensure_ascii=False).encode() + b"\n\n")
+            self.wfile.flush()
+            while True:
+                try:
+                    event = q.get(timeout=15)
+                    payload = b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\n\n"
+                except queue.Empty:
+                    payload = b": ping\n\n"
+                self.wfile.write(payload)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            clients.discard(q)
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            return self._json({"ok": False, "error": "bad json"}, 400)
+
+        if parsed.path == "/api/meta":
+            iid = body.get("id")
+            with state_lock:
+                item = items.get(iid)
+            if not item:
+                return self._json({"ok": False, "error": "unknown id"}, 404)
+            # Rating / colour tags were removed: they could not be kept in sync
+            # with Capture One, so the client no longer offers them.
+            if "rotate" in body:
+                item["rotate"] = int(body["rotate"]) % 360
+            if "rotate_by" in body:
+                item["rotate"] = (int(item.get("rotate") or 0) + int(body["rotate_by"])) % 360
+            save_ratings()
+            broadcast({"type": "updated", "item": dict(item)})
+            return self._json({"ok": True, "item": item})
+
+        return self._json({"ok": False, "error": "not found"}, 404)
+
+
+def lan_ips():
+    ips = []
+    try:
+        host = socket.gethostname()
+        for info in socket.getaddrinfo(host, None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+XMP_NS = {
+    "x": "adobe:ns:meta/",
+    "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "xmp": "http://ns.adobe.com/xap/1.0/",
+    "crs": "http://ns.adobe.com/camera-raw-settings/1.0/",
+}
+COLOR_LABELS = ["", "Red", "Yellow", "Green", "Blue", "Purple"]
+_XMP_TEMPLATE = (
+    '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
+    '  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+    '    <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"/>\n'
+    '  </rdf:RDF>\n'
+    '</x:xmpmeta>\n'
+    '<?xpacket end="w"?>\n'
+)
+
+
+def write_sidecar(path, rating, color):
+    """Merge Rating/Label into the photo's XMP sidecar.
+
+    Only those two properties are touched: Capture One stores its adjustments
+    in the same sidecar, so replacing the file would destroy real work.
+    """
+    import xml.etree.ElementTree as ET
+
+    sidecar = os.path.splitext(path)[0] + ".xmp"
+    try:
+        if os.path.isfile(sidecar):
+            tree = ET.parse(sidecar)
+            root = tree.getroot()
+        else:
+            root = ET.fromstring(_XMP_TEMPLATE)
+
+        rdf = root.find(".//rdf:RDF", XMP_NS)
+        if rdf is None:
+            rdf = ET.SubElement(root, "{%s}RDF" % XMP_NS["rdf"])
+        desc = rdf.find("rdf:Description", XMP_NS)
+        if desc is None:
+            desc = ET.SubElement(rdf, "{%s}Description" % XMP_NS["rdf"])
+            desc.set("{%s}about" % XMP_NS["rdf"], "")
+
+        desc.set("{%s}Rating" % XMP_NS["xmp"], str(int(rating)))
+        label = COLOR_LABELS[color] if 0 <= color < len(COLOR_LABELS) else ""
+        if label:
+            desc.set("{%s}Label" % XMP_NS["xmp"], label)
+        else:
+            desc.attrib.pop("{%s}Label" % XMP_NS["xmp"], None)
+
+        for prefix, uri in XMP_NS.items():
+            ET.register_namespace(prefix, uri)
+        tmp = sidecar + ".tmp"
+        tree = ET.ElementTree(root) if not isinstance(root, ET.ElementTree) else root
+        tree.write(tmp, encoding="utf-8", xml_declaration=True)
+        os.replace(tmp, sidecar)
+        log("[xmp] %s rating=%s label=%s" % (os.path.basename(sidecar), rating, label))
+        return True
+    except Exception as exc:
+        log("[xmp] failed:", os.path.basename(sidecar), exc)
+        return False
+
+
+def _prepare(folder, port, host, interval, quality, depth, data, log_path,
+             all_images=False, preview_source="cache", write_xmp=False):
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(folder)
+    cfg.folder = folder
+    cfg.port = port
+    cfg.host = host
+    cfg.interval = interval
+    cfg.quality = quality
+    cfg.depth = depth
+    cfg.data = data or os.path.join(os.path.expanduser("~"), ".c1-local-review")
+    cfg.log = log_path
+    cfg.exts = preview.IMAGE_EXTS if all_images else preview.RAW_EXTS
+    cfg.write_xmp = bool(write_xmp)
+    cfg.preview_source = "embedded" if str(preview_source).lower() == "embedded" else "cache"
+    preview.set_preview_mode(cfg.preview_source)
+
+    with state_lock:
+        items.clear()
+        clients.clear()
+        image_cache.clear()
+        del image_order[:]
+        latest_id[0] = None
+        last_error[0] = None
+
+    if log_path:
+        _log_target[0] = log_path
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(log_path)), exist_ok=True)
+            open(log_path, "w", encoding="utf-8").close()
+        except Exception:
+            _log_target[0] = None
+    else:
+        _log_target[0] = None
+
+    os.makedirs(cfg.data, exist_ok=True)
+    scan_once(first=True)
+    for iid, saved in load_ratings().items():
+        if iid in items:
+            items[iid]["rating"] = saved.get("rating", 0)
+            items[iid]["color"] = saved.get("color", 0)
+            items[iid]["rotate"] = saved.get("rotate", 0)
+            if saved.get("seen"):
+                items[iid]["seen"] = saved["seen"]
+    if items:
+        latest_id[0] = max(items.values(),
+                           key=lambda it: max(it.get("seen") or 0, it["mtime"]))["id"]
+
+
+def start_background(folder, port=8765, host="0.0.0.0", interval=0.6, quality=82,
+                     depth=6, data=None, log_path=None, all_images=False,
+                     preview_source="cache", write_xmp=False):
+    """Run the review server inside the caller's process.
+
+    Returns the HTTP server so the caller can shut it down. Used by the GUI:
+    spawning a second copy of the executable looks like malware to antivirus
+    and needs no elevation this way.
+    """
+    _prepare(folder, port, host, interval, quality, depth, data, log_path,
+             all_images, preview_source, write_xmp)
+    _watcher_generation[0] += 1
+    _stop_event.clear()
+    threading.Thread(target=watch_loop, args=(_watcher_generation[0],), daemon=True).start()
+
+    httpd = ThreadingHTTPServer((cfg.host, cfg.port), Handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    log("c1-local-review")
+    log("  folder : %s (%d images)" % (cfg.folder, len(items)))
+    for ip in lan_ips():
+        log("  open   : http://%s:%d/" % (ip, cfg.port))
+    log("  local  : http://127.0.0.1:%d/" % cfg.port)
+    return httpd
+
+
+def stop_background(httpd):
+    _stop_event.set()
+    if httpd is not None:
+        try:
+            httpd.shutdown()
+            httpd.server_close()
+        except Exception:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Local review server for Capture One shoots")
+    ap.add_argument("--folder", required=True, help="folder to watch (Capture One Capture folder)")
+    ap.add_argument("--port", type=int, default=6866)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--interval", type=float, default=0.6, help="scan interval seconds")
+    ap.add_argument("--depth", type=int, default=6, help="max subfolder depth to scan")
+    ap.add_argument("--quality", type=int, default=82)
+    ap.add_argument("--data", default=os.path.join(os.path.expanduser("~"), ".c1-local-review"))
+    ap.add_argument("--log", default=None, help="write log lines to this file")
+    ap.add_argument("--all-images", action="store_true",
+                    help="also serve JPEG/TIFF/PNG, not just camera RAW")
+    ap.add_argument("--preview", choices=("cache", "embedded"), default="embedded",
+                    help="cache = Capture One proxy (adjusted, supports Nikon HE); "
+                         "embedded = JPEG inside the RAW (unadjusted)")
+    ap.add_argument("--write-xmp", action="store_true",
+                    help="write rating/colour tag into a .xmp sidecar next to each photo")
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args()
+
+    _prepare(args.folder, args.port, args.host, args.interval, args.quality,
+             args.depth, args.data, args.log, args.all_images, args.preview,
+             args.write_xmp)
+    _watcher_generation[0] += 1
+    _stop_event.clear()
+    threading.Thread(target=watch_loop, args=(_watcher_generation[0],), daemon=True).start()
+
+    httpd = ThreadingHTTPServer((cfg.host, cfg.port), Handler)
+    httpd.daemon_threads = True
+    log("c1-local-review")
+    log("  folder : %s (%d images)" % (cfg.folder, len(items)))
+    for ip in lan_ips():
+        log("  open   : http://%s:%d/" % (ip, cfg.port))
+    log("  local  : http://127.0.0.1:%d/" % cfg.port)
+    log("  ctrl-c to stop")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        log("bye")
+
+
+if __name__ == "__main__":
+    main()

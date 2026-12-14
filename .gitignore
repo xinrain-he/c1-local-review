@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+.venv/
+.venv*/
+.toolchain/
+.tmp/
+android/build/
+android/res/gen/
+*.log
+shot-*.png

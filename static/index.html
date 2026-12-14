@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>C1 Local Review</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="bar">
+  <div class="left">
+    <span class="dot" id="conn" title="connection"></span>
+    <strong id="folder">…</strong>
+    <span class="muted" id="count"></span>
+  </div>
+  <div class="right">
+    <button id="sort" class="chip" title="排序">名称 ↑</button>
+    <button id="follow" class="chip" title="跟随最新拍摄 (F)">跟随</button>
+    <button id="reload" class="chip" title="重新加载页面">刷新</button>
+  </div>
+</header>
+
+<main id="grid"></main>
+<div id="empty" class="muted hidden">等待新照片…</div>
+
+<div id="viewer" class="hidden">
+  <div id="stage">
+    <img id="photo" draggable="false" alt="">
+  </div>
+  <button id="prev" class="nav" aria-label="上一张">‹</button>
+  <button id="next" class="nav" aria-label="下一张">›</button>
+  <button id="close" class="nav close" aria-label="关闭">×</button>
+
+  <div id="hud">
+    <div class="name" id="vname"></div>
+    <div class="hud-actions">
+      <button id="vfollow" class="pill" title="跟随最新拍摄">跟随</button>
+      <button id="rotl" class="round" title="向左转 90°">↺</button>
+      <button id="rotr" class="round" title="向右转 90°">↻</button>
+    </div>
+    <div class="counter" id="vcounter"></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
