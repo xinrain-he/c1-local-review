@@ -24,7 +24,6 @@ jobs:
         run: |
           python3 --version
           python3 -c "import sys, tkinter; print(sys.executable, 'tkinter', tkinter.TkVersion)"
-          test ""
 
       - name: Build .app
         run: |
