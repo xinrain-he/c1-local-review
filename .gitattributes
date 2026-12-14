@@ -1,0 +1,7 @@
+*.sh text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+android/build-apk.ps1 text eol=crlf
+*.ps1 text eol=crlf
+
