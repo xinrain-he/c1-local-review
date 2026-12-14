@@ -30,7 +30,10 @@ fi
 source .venv/bin/activate
 
 python -m pip install --quiet --upgrade pip
-python -m pip install --quiet -r requirements.txt pyinstaller
+# pillow-jxl-plugin is optional (only the hidden cache preview path uses it);
+# fall back to plain Pillow when no wheel exists for this architecture.
+python -m pip install --quiet -r requirements.txt pyinstaller \
+  || python -m pip install --quiet Pillow pyinstaller
 
 pyinstaller --noconfirm --clean --windowed \
   --name "$NAME" \

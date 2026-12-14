@@ -13,9 +13,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      # setup-python's macOS builds ship without Tk, which the GUI needs.
+      # Homebrew's python + python-tk is the reliable combination here.
+      - name: Install Python with Tk
+        run: |
+          brew install python@3.12 python-tk@3.12 || brew install python-tk
+          echo "/opt/homebrew/opt/python@3.12/bin" >> "$GITHUB_PATH"
+
+      - name: Check Python
+        run: |
+          python3 --version
+          python3 -c "import tkinter; print('tkinter', tkinter.TkVersion)"
 
       - name: Build .app
         run: |
