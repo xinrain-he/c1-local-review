@@ -280,7 +280,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._json({"ok": last_error[0] is None, "items": len(items),
                                "version": __version__, "error": last_error[0],
-                               "preview": cfg.preview_source})
+                               "preview": cfg.preview_source,
+                               # Identity for LAN discovery: clients must check
+                               # this before listing a host as our server.
+                               "app": "c1-local-review",
+                               "port": cfg.port,
+                               "folder": cfg.folder})
         if path == "/events":
             return self.stream_events()
         if path.startswith("/img/"):

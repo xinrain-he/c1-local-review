@@ -7,20 +7,107 @@
     <WebView
         android:id="@+id/web"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
-    <TextView
-        android:id="@+id/status"
+    <LinearLayout
+        android:id="@+id/setup"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:textColor="#e8ecf2"
-        android:textSize="18sp"
-        android:background="#0d0f12"
-        android:text="正在查找服务器…" />
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="C1 Local Review"
+            android:textColor="#e8ecf2"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="连接 C1 Local Review 服务端"
+            android:textColor="#8b93a1"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/ip"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="IP  192.168.1.10"
+                android:inputType="textUri"
+                android:singleLine="true"
+                android:textColor="#e8ecf2"
+                android:textColorHint="#5c6472"
+                android:textSize="16sp" />
+
+            <EditText
+                android:id="@+id/port"
+                android:layout_width="82dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:hint="端口"
+                android:inputType="number"
+                android:maxLength="5"
+                android:singleLine="true"
+                android:text="6866"
+                android:textColor="#e8ecf2"
+                android:textColorHint="#5c6472"
+                android:textSize="16sp" />
+
+            <Button
+                android:id="@+id/connect"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:text="连接" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="18dp"
+            android:layout_marginBottom="18dp"
+            android:background="#232833" />
+
+        <Button
+            android:id="@+id/scan"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="扫描局域网" />
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="点「扫描局域网」查找服务端；或直接填 IP 和端口后点「连接」。"
+            android:textColor="#8b93a1"
+            android:textSize="13sp" />
+
+        <ListView
+            android:id="@+id/list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_weight="1"
+            android:divider="#232833"
+            android:dividerHeight="1dp"
+            android:listSelector="#1b2a3d" />
+    </LinearLayout>
 
     <Button
-        android:id="@+id/settings"
+        android:id="@+id/gear"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|end"
@@ -30,5 +117,6 @@
         android:paddingRight="14dp"
         android:text="⚙"
         android:textSize="18sp"
-        android:alpha="0.55" />
+        android:alpha="0.55"
+        android:visibility="gone" />
 </FrameLayout>
