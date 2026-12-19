@@ -126,6 +126,8 @@ xcode-select --install        # 只需一次
 - **默认只显示相机 RAW**（DNG / CR3 / ARW / RW2 / NEF / RAF / ORF / PEF …），
   JPG、TIFF、PNG 不列出；需要时取消勾选"只显示 RAW"，或命令行加 `--all-images`
 - 递归扫描子目录（默认 6 层），Catalog 的 `Originals/年/月/日/批次/` 也能读到
+- **自动忽略隐藏文件**：macOS 在移动硬盘上生成的 AppleDouble 资源文件 `._xxxxx.ARW` / `._xxxxx.JPG`、
+  `.DS_Store`、`__MACOSX` 等不会出现在列表里（提示：这些是 macOS 的资源分叉文件，不是照片）
 - 已验证的 RAW：Sony ARW、Panasonic RW2、Fujifilm RAF（GFX100，按 RAF 文件头定位预览，
   不扫描 100 MB 压缩数据）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放

@@ -117,7 +117,8 @@ def snapshot():
 
 
 # --------------------------------------------------------------------- watcher
-SKIP_DIRS = {"cache", "adjustments", "proxies", "previews", "trash", "$recycle.bin"}
+SKIP_DIRS = {"cache", "adjustments", "proxies", "previews", "trash", "$recycle.bin",
+             "__macosx", "system volume information"}
 
 
 def iter_images(root, max_depth=6):
@@ -141,7 +142,11 @@ def iter_images(root, max_depth=6):
                 for entry in it:
                     try:
                         if entry.is_file():
-                            if os.path.splitext(entry.name)[1].lower() in exts:
+                            # Hidden files: macOS AppleDouble resource forks on
+                            # external drives (._DSC_0001.ARW), .DS_Store, etc.
+                            # They share the photo extension but are not images.
+                            if not entry.name.startswith(".") \
+                                    and os.path.splitext(entry.name)[1].lower() in exts:
                                 yield entry
                         elif entry.is_dir() and depth < max_depth \
                                 and not entry.name.startswith(".") \

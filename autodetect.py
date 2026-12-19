@@ -111,6 +111,7 @@ def _newest_image(path):
             for entry in it:
                 try:
                     if entry.is_file() and \
+                            not entry.name.startswith(".") and \
                             os.path.splitext(entry.name)[1].lower() in CAMERA_EXTS:
                         mtime = entry.stat().st_mtime
                         if mtime > newest:
@@ -228,9 +229,12 @@ def _has_image(folder, max_depth=6, limit=400):
                         return False
                     try:
                         if entry.is_file():
-                            if os.path.splitext(entry.name)[1].lower() in IMAGE_EXTS:
+                            if not entry.name.startswith(".") and \
+                                    os.path.splitext(entry.name)[1].lower() in IMAGE_EXTS:
                                 return True
-                        elif entry.is_dir() and depth < max_depth:
+                        elif entry.is_dir() and depth < max_depth \
+                                and not entry.name.startswith(".") \
+                                and entry.name.lower() not in SKIP_DIRS:
                             stack.append((entry.path, depth + 1))
                     except OSError:
                         continue
