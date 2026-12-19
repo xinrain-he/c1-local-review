@@ -182,5 +182,28 @@ main#grid {
   #hud .hud-actions { gap: 6px 8px; }
   #hud .tool-group { gap: 5px; }
   #hud .hud-actions .pill { min-height: 34px; padding: 0 9px; }
-  #hud .hud-actions .round { width: 34px; height: 34px; }
+  #hud .hud-actions .round { width: 34px; height: 34px; font-size: 16px; }
+}
+
+/* Landscape / wide screens: a compact dock BELOW the photo instead of an
+   overlay. The stage stops above the dock so controls never cover the image. */
+@media (orientation: landscape) {
+  #stage { bottom: calc(44px + var(--safe-b)); }
+  #hud {
+    height: calc(44px + var(--safe-b));
+    padding: 4px calc(12px + var(--safe-r)) calc(4px + var(--safe-b)) calc(12px + var(--safe-l));
+    flex-direction: row; align-items: center; gap: 10px;
+    background: var(--bg); border-top: 1px solid var(--line);
+    pointer-events: auto;
+  }
+  #hud .hud-top { flex: 1 1 auto; min-width: 0; align-items: center; gap: 10px; padding: 0 2px; }
+  #hud .counter { font-size: 11px; }
+  #hud .hud-actions { flex: 0 0 auto; flex-wrap: nowrap; gap: 6px; justify-content: flex-end; pointer-events: auto; }
+  #hud .tool-group { gap: 4px; }
+  #hud .hud-actions .pill { min-height: 30px; padding: 0 10px; font-size: 12px; }
+  #hud .hud-actions .round { width: 30px; height: 30px; font-size: 16px; }
+  .nav { width: 38px; height: 38px; font-size: 22px; }
+  .nav.close { width: 38px; height: 38px; font-size: 22px; top: calc(10px + var(--safe-t)); }
+  .nav#prev, .nav#next { top: calc((100% - (44px + var(--safe-b))) / 2); }
+  #histo-panel { top: calc(54px + var(--safe-t)); }
 }

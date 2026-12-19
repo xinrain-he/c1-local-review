@@ -1,6 +1,6 @@
 {
-  "name": "C1 Local Review",
-  "short_name": "C1 Review",
+  "name": "CL Review",
+  "short_name": "CL Review",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0d0f12",

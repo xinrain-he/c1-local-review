@@ -14,7 +14,7 @@ $version = (Select-String -Path "version.py" -Pattern '__version__\s*=\s*"([^"]+
 if (-not $version) { throw "could not read __version__ from version.py" }
 $parts = $version.Split(".")
 while ($parts.Count -lt 3) { $parts += "0" }
-$name = "C1LocalReview-v$version"
+$name = "CLReview-v$version"
 Write-Host "building $name"
 
 $vi = @"
@@ -22,12 +22,12 @@ VSVersionInfo(
   ffi=FixedFileInfo(filevers=($($parts[0]),$($parts[1]),$($parts[2]),0), prodvers=($($parts[0]),$($parts[1]),$($parts[2]),0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0,0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('CompanyName', 'C1 Local Review'),
-      StringStruct('FileDescription', 'Capture One local review server'),
+      StringStruct('CompanyName', 'CL Review'),
+      StringStruct('FileDescription', 'CL Review - Capture Local Review server'),
       StringStruct('FileVersion', '$version'),
-      StringStruct('InternalName', 'C1LocalReview'),
+      StringStruct('InternalName', 'CLReview'),
       StringStruct('OriginalFilename', '$name.exe'),
-      StringStruct('ProductName', 'C1 Local Review'),
+      StringStruct('ProductName', 'CL Review'),
       StringStruct('ProductVersion', '$version')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]

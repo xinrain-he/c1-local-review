@@ -32,5 +32,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: C1LocalReview-macos
+          name: CLReview-macos
           path: dist/*-macos-*.zip
