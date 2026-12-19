@@ -33,7 +33,7 @@ if (-not $Version) {
     $Version = (Select-String -Path (Join-Path $root "android\AndroidManifest.xml") `
         -Pattern 'android:versionName="([^"]+)"').Matches[0].Groups[1].Value
 }
-$apkName = "C1Review-v$Version.apk"
+$apkName = "CLReview-v$Version.apk"
 
 # Bundle the current web UI in the APK. MainActivity serves these files
 # instead of the server's /, /app.js and /style.css, so client features are

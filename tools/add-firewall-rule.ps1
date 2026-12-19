@@ -16,15 +16,16 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$name = "C1 Local Review (TCP $Port)"
+$name = "CL Review (TCP $Port)"
+$legacy = "C1 Local Review (TCP $Port)"
 
 if ($Remove) {
-    Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    Get-NetFirewallRule -DisplayName @($name, $legacy) -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Write-Host "removed: $name"
     return
 }
 
-Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName @($name, $legacy) -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 
 # Private + Domain：家庭/办公网络放行；Public 默认不放行，避免在咖啡厅暴露
 New-NetFirewallRule `
@@ -34,7 +35,7 @@ New-NetFirewallRule `
     -Protocol TCP `
     -LocalPort $Port `
     -Profile Private, Domain `
-    -Description "C1 Local Review preview server" | Out-Null
+    -Description "CL Review preview server" | Out-Null
 
 Write-Host "added: $name  (Private/Domain profiles)"
 

@@ -1,4 +1,4 @@
-# C1 Local Review
+# CL Review（Capture Local Review）
 
 Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Capture One 渲染，直接把相机写进 RAW 里的内嵌 JPEG 推给浏览器 / 安卓。
 
@@ -12,7 +12,7 @@ Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Captur
 python gui.py
 ```
 
-或双击 `C1LocalReview-v<版本>.exe`（免安装 Python）。
+或双击 `CLReview-v<版本>.exe`（免安装 Python）。
 
 界面里选文件夹、设端口，点 **▶ 启动**，下面会显示手机可访问的局域网地址；
 点 **打开浏览器** / **复制地址** 把手机接上。日志实时滚动，关窗口自动停服务。
@@ -28,7 +28,7 @@ python server.py --folder "D:\Shoot\2026-12-11\Capture" --port 6866
 打包后的程序也支持无界面模式：
 
 ```powershell
-C1LocalReview-v<版本>.exe --serve --folder "D:\Shoot\Capture" --port 6866
+CLReview-v<版本>.exe --serve --folder "D:\Shoot\Capture" --port 6866
 ```
 
 | 参数 | 默认 | 说明 |
@@ -78,8 +78,8 @@ C1LocalReview-v<版本>.exe --serve --folder "D:\Shoot\Capture" --port 6866
 
 | 文件 | 说明 |
 |---|---|
-| `dist\C1LocalReview-v<版本>.exe` | 单文件，双击即用；启动时解压到 `%TEMP%` |
-| `dist\C1LocalReview-v<版本>-portable\` + `.zip` | 免解压目录版，**不写 TEMP、不复制自身**，受限电脑优先用这个 |
+| `dist\CLReview-v<版本>.exe` | 单文件，双击即用；启动时解压到 `%TEMP%` |
+| `dist\CLReview-v<版本>-portable\` + `.zip` | 免解压目录版，**不写 TEMP、不复制自身**，受限电脑优先用这个 |
 
 **每个新版本的文件名都带版本号。**
 
@@ -93,7 +93,7 @@ xcode-select --install        # 只需一次
 ```
 
 脚本会建虚拟环境、装 Pillow/PyInstaller，产出
-`dist/C1LocalReview-v<版本>.app` 和 `dist/C1LocalReview-v<版本>-macos-arm64.zip`。
+`dist/CLReview-v<版本>.app` 和 `dist/CLReview-v<版本>-macos-arm64.zip`。
 
 前置条件：
 
@@ -103,7 +103,7 @@ xcode-select --install        # 只需一次
 - 确认架构：`python3 -c "import platform; print(platform.machine())"` 要输出 `arm64`
 
 首次打开会被 Gatekeeper 拦一次：右键 → 打开，或
-`xattr -dr com.apple.quarantine /Applications/C1LocalReview-v<版本>.app`。
+`xattr -dr com.apple.quarantine /Applications/CLReview-v<版本>.app`。
 系统问"是否允许接受传入网络连接"时选**允许**，否则手机连不上。
 
 也可以用 `.github/workflows/build-macos.yml` 在 GitHub 的 `macos-14`（Apple Silicon）
@@ -160,6 +160,10 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
 - 服务端升级只影响数据能力（解码、切图、扫描、端口），已发布 APK 不受影响
 - 改界面流程：更新 `static/` → 运行 `android\build-apk.ps1`（自动同步进 APK）→ 安装新 APK
 - 浏览器 / iPad PWA 仍读取服务端页面，界面更新仍需升级服务端
+- v1.5.0（CL Review）起，横屏 / 宽屏时底部工具栏变成 44px 高的独立底栏，
+  图片区域自动让出底栏高度，按键不再压在照片上
+- 程序显示名统一为 **CL Review（Capture Local Review）**；内部包名 `com.c1review`、
+  API 标识 `c1-local-review`、数据目录 `~/.c1-local-review` 等保持不变，旧版设置与 APK 可继续覆盖升级
 - v1.3.0 起按系统状态栏 / 导航栏真实安全区留白（全面屏顶部不再压状态栏，底部按键不会再被导航条挡住）；
   查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随 / 旋转），
   暗色半透明底在亮画面上也清晰可辨

@@ -21,7 +21,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="C1 Local Review"
+            android:text="CL Review"
             android:textColor="#e8ecf2"
             android:textSize="22sp"
             android:textStyle="bold" />
@@ -30,7 +30,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="连接 C1 Local Review 服务端"
+            android:text="连接 CL Review 服务端"
             android:textColor="#8b93a1"
             android:textSize="13sp" />
 

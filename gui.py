@@ -126,16 +126,18 @@ def is_admin():
         return False
 
 
-FIREWALL_RULE = "C1 Local Review (TCP %d)"
+FIREWALL_RULE = "CL Review (TCP %d)"
+LEGACY_FIREWALL_RULE = "C1 Local Review (TCP %d)"
 
 
 def firewall_rule_exists(port):
     """True when an inbound allow rule for this port already exists."""
     if not IS_WIN:
         return True
-    name = FIREWALL_RULE % port
-    ps = ("if (Get-NetFirewallRule -DisplayName '%s' -ErrorAction SilentlyContinue) "
-          "{ exit 0 } else { exit 1 }" % name.replace("'", "''"))
+    names = ",".join("'%s'" % n.replace("'", "''")
+                     for n in (FIREWALL_RULE % port, LEGACY_FIREWALL_RULE % port))
+    ps = ("if (Get-NetFirewallRule -DisplayName @(%s) -ErrorAction SilentlyContinue) "
+          "{ exit 0 } else { exit 1 }" % names)
     try:
         result = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
@@ -266,7 +268,7 @@ class App:
         self.trace("start v%s frozen=%s admin=%s exe=%s"
                    % (__version__, FROZEN, is_admin(), sys.executable))
 
-        root.title("C1 Local Review v%s" % __version__)
+        root.title("CL Review v%s" % __version__)
         root.configure(bg=BG)
         root.geometry("880x640")
         root.minsize(720, 520)

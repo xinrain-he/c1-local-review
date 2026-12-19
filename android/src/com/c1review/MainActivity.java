@@ -417,7 +417,7 @@ public class MainActivity extends Activity {
                 final String msg;
                 final String toast;
                 if (found.isEmpty()) {
-                    msg = "扫描结束：没有找到 C1 Local Review 服务端\n请确认电脑端已启动、手机和电脑在同一局域网、端口为 " + defaultPort;
+                    msg = "扫描结束：没有找到 CL Review 服务端\n请确认电脑端已启动、手机和电脑在同一局域网、端口为 " + defaultPort;
                     toast = "扫描结束：没有找到服务端";
                 } else {
                     msg = "扫描结束：找到 " + found.size() + " 个服务端，点选后自动填入地址，再点「连接」";

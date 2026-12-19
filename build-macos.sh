@@ -15,7 +15,7 @@ import re
 print(re.search(r'__version__\s*=\s*"([^"]+)"', open("version.py").read()).group(1))
 PY
 )"
-NAME="C1LocalReview-v$VERSION"
+NAME="CLReview-v$VERSION"
 ARCH="$(uname -m)"
 echo "building $NAME for macOS/$ARCH"
 

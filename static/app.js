@@ -220,7 +220,7 @@
   function updateCount() {
     countEl.textContent = `${state.items.size} 张`;
     emptyEl.classList.toggle('hidden', state.items.size > 0);
-    document.title = `C1 Local Review · ${state.items.size}`;
+    document.title = `CL Review · ${state.items.size}`;
   }
 
   // ------------------------------------------------------------------ history
