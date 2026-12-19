@@ -824,7 +824,13 @@
   $('#prev').addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
   $('#next').addEventListener('click', (e) => { e.stopPropagation(); step(1); });
   $('#close').addEventListener('click', closeViewer);
-  $('#reload').addEventListener('click', () => location.reload());
+  $('#reload').addEventListener('click', () => {
+    if (window.C1Host && typeof window.C1Host.reloadUi === 'function') {
+      window.C1Host.reloadUi();
+    } else {
+      location.reload();
+    }
+  });
   $('#rotl').addEventListener('click', () => rotateBy(-90));
   $('#rotr').addEventListener('click', () => rotateBy(90));
   viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
@@ -867,7 +873,7 @@
     .catch(() => {})
     .finally(connect);
 
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && !window.C1_NO_SW) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 })();
