@@ -9,6 +9,7 @@
   const stage = $('#stage');
   const photo = $('#photo');
   const heat = $('#heat');
+  const clip = $('#clip');
   const vname = $('#vname');
   const vcounter = $('#vcounter');
   const vfollow = $('#vfollow');
@@ -17,6 +18,7 @@
   const btnLum = $('#hlum');
   const btnRgb = $('#hrgb');
   const btnHeat = $('#hheat');
+  const btnClip = $('#hclip');
 
   const state = {
     items: new Map(),
@@ -30,6 +32,7 @@
     rev: '',
     histMode: 'none',   // 'none' | 'lum' | 'rgb'
     heat: false,
+    highlight: false,
   };
 
   // ---------------------------------------------------------------- utilities
@@ -160,7 +163,7 @@
     const markLoaded = () => img.classList.add('loaded');
     img.addEventListener('load', markLoaded);
     img.addEventListener('error', () => { img.style.opacity = .15; });
-    img.src = imgUrl(it, 'grid');
+    img.src = imgUrl(it, 'thumb');
     // A cached/fast image can finish before the listener is attached.
     if (img.complete && img.naturalWidth) markLoaded();
 
@@ -193,7 +196,7 @@
       placeCard(it.id);
     } else {
       const img = card.querySelector('img');
-      const want = imgUrl(it, 'grid');
+      const want = imgUrl(it, 'thumb');
       if (img && img.getAttribute('src') !== want) img.src = want;
     }
   }
@@ -414,6 +417,50 @@
     heat.style.transform = photo.style.transform;
   }
 
+  // Highlight warning: areas whose luminance exceeds 250 flash red on top of
+  // the photo (a separate overlay so it can stack with the heatmap).
+  const CLIP_THRESHOLD = 250;
+
+  function renderHighlight() {
+    if (!state.highlight || !photo.naturalWidth) {
+      clip.classList.add('hidden');
+      return;
+    }
+    const box = heatBox();
+    if (!box) return;
+    const { dw, dh, left, top } = box;
+    const bscale = Math.min(1, 1200 / Math.max(dw, dh));
+    const cw = Math.max(1, Math.round(dw * bscale));
+    const ch = Math.max(1, Math.round(dh * bscale));
+
+    clip.style.left = left + 'px';
+    clip.style.top = top + 'px';
+    clip.style.width = dw + 'px';
+    clip.style.height = dh + 'px';
+    clip.width = cw;
+    clip.height = ch;
+
+    const ctx = clip.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(photo, 0, 0, cw, ch);
+    let img;
+    try { img = ctx.getImageData(0, 0, cw, ch); } catch { return; }
+    const d = img.data;
+    let clipped = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const l = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114);
+      if (l > CLIP_THRESHOLD) {
+        d[i] = 255; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 235;
+        clipped++;
+      } else {
+        d[i + 3] = 0;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    clip.classList.toggle('empty', clipped === 0);
+    clip.classList.remove('hidden');
+    clip.style.transform = photo.style.transform;
+  }
+
   function ensureAnalysis(force) {
     if (!photo.naturalWidth) return;
     if (state.histMode !== 'none') {
@@ -424,12 +471,15 @@
     }
     if (state.heat) renderHeatmap();
     else heat.classList.add('hidden');
+    if (state.highlight) renderHighlight();
+    else clip.classList.add('hidden');
   }
 
   function syncAnalysisUi() {
     btnLum.classList.toggle('on', state.histMode === 'lum');
     btnRgb.classList.toggle('on', state.histMode === 'rgb');
     btnHeat.classList.toggle('on', state.heat);
+    btnClip.classList.toggle('on', state.highlight);
     histoPanel.classList.toggle('hidden', state.histMode === 'none');
   }
 
@@ -451,6 +501,14 @@
     syncAnalysisUi();
     if (state.heat) renderHeatmap();
     else heat.classList.add('hidden');
+  }
+
+  function toggleHighlight() {
+    if (!state.viewerId) return;
+    state.highlight = !state.highlight;
+    syncAnalysisUi();
+    if (state.highlight) renderHighlight();
+    else clip.classList.add('hidden');
   }
 
   // ------------------------------------------------------------------- viewer
@@ -523,6 +581,7 @@
     document.body.classList.remove('viewing');
     photo.removeAttribute('src');
     heat.classList.add('hidden');
+    clip.classList.add('hidden');
     histoPanel.classList.add('hidden');
   }
 
@@ -625,6 +684,7 @@
           const t = `translate(${outX}px, 0px) scale(1)`;
           photo.style.transform = t;
           heat.style.transform = t;
+          clip.style.transform = t;
         });
       });
 
@@ -645,7 +705,9 @@
         const startTransform = `translate(${inX}px, 0px) scale(1)`;
         photo.style.transform = startTransform;
         heat.style.transform = startTransform;
+        clip.style.transform = startTransform;
         heat.classList.add('hidden');
+        clip.classList.add('hidden');
         photo.src = url;
 
         // 3) slide the new photo in
@@ -677,12 +739,14 @@
     const v = ms > 0 ? `transform ${ms}ms ${easing || 'ease'}` : 'none';
     photo.style.transition = v;
     heat.style.transition = v;
+    clip.style.transition = v;
   }
 
   function applyTransform(extraX) {
     const t = `translate(${zoom.x + (extraX || 0)}px, ${zoom.y}px) scale(${zoom.scale})`;
     photo.style.transform = t;
     heat.style.transform = t;
+    clip.style.transform = t;
   }
 
   function applyZoom() {
@@ -813,6 +877,7 @@
   window.addEventListener('resize', () => {
     if (!state.viewerId) return;
     renderHeatmap();
+    renderHighlight();
   });
 
   // ------------------------------------------------------------------ ui wire
@@ -838,6 +903,7 @@
   btnLum.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('lum'); });
   btnRgb.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('rgb'); });
   btnHeat.addEventListener('click', (e) => { e.stopPropagation(); toggleHeat(); });
+  btnClip.addEventListener('click', (e) => { e.stopPropagation(); toggleHighlight(); });
 
   $('#sort').addEventListener('click', () => {
     state.sort = state.sort === 'name' ? 'date' : 'name';
@@ -864,6 +930,7 @@
     if (e.key === 'h' || e.key === 'H') return toggleHist('lum');
     if (e.key === 'r' || e.key === 'R') return toggleHist('rgb');
     if (e.key === 't' || e.key === 'T') return toggleHeat();
+    if (e.key === 'c' || e.key === 'C') return toggleHighlight();
   });
 
   // -------------------------------------------------------------------- start
