@@ -237,20 +237,63 @@ def watch_loop(generation):
 
 
 # ---------------------------------------------------------------------- images
+DISK_CACHE_KINDS = ("thumb",)
+
+
+def image_cache_dir():
+    tag = hashlib.sha1(os.path.abspath(cfg.folder).encode("utf-8")).hexdigest()[:10]
+    return os.path.join(cfg.data, "imgcache", tag)
+
+
+def _disk_cache_path(item, kind, rotate):
+    raw = "%s|%s|%s|%s|%s|%s|%s" % (
+        item["id"], int(item["mtime"]), item["size"], kind, rotate,
+        preview.RENDER_REV, cfg.quality)
+    name = hashlib.sha1(raw.encode("utf-8")).hexdigest() + ".jpg"
+    return os.path.join(image_cache_dir(), name)
+
+
+def _remember_image(key, data):
+    with state_lock:
+        if key not in image_cache:
+            if len(image_order) >= CACHE_MAX:
+                old = image_order.pop(0)
+                image_cache.pop(old, None)
+            image_order.append(key)
+        image_cache[key] = data
+
+
 def get_image(item, kind):
     rotate = int(item.get("rotate") or 0)
     key = (item["id"], item["mtime"], kind, rotate)
     with state_lock:
         if key in image_cache:
             return image_cache[key]
+    # Rendered thumbnails also persist on disk: after the first client (or the
+    # first scroll) they survive server restarts and make the next client's
+    # grid appear immediately, without decoding the RAW again.
+    disk = _disk_cache_path(item, kind, rotate) if kind in DISK_CACHE_KINDS else None
+    if disk:
+        try:
+            with open(disk, "rb") as f:
+                data = f.read()
+            if data:
+                _remember_image(key, data)
+                return data
+        except OSError:
+            pass
     path = os.path.join(cfg.folder, item["rel"])
     data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
-    with state_lock:
-        if len(image_order) >= CACHE_MAX:
-            old = image_order.pop(0)
-            image_cache.pop(old, None)
-        image_cache[key] = data
-        image_order.append(key)
+    if disk:
+        try:
+            os.makedirs(os.path.dirname(disk), exist_ok=True)
+            tmp = "%s.%d.tmp" % (disk, threading.get_ident())
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, disk)
+        except OSError:
+            pass
+    _remember_image(key, data)
     return data
 
 
