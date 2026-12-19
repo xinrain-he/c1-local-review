@@ -8,6 +8,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -21,6 +23,9 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
@@ -29,9 +34,12 @@ import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -94,12 +102,13 @@ public class MainActivity extends Activity {
         web.setBackgroundColor(Color.parseColor("#0d0f12"));
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return serveLocalAsset(request);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
-                String host = view.getUrl();
-                if (host != null && host.startsWith("http")) {
-                    saveAddress(ipEdit.getText().toString().trim(),
-                            parseInt(portEdit.getText().toString(), DEFAULT_PORT));
-                }
+                status.setVisibility(View.GONE);
             }
 
             @Override
@@ -175,6 +184,62 @@ public class MainActivity extends Activity {
         gear.setVisibility(View.VISIBLE);
         web.setVisibility(View.VISIBLE);
         web.loadUrl(url);
+    }
+
+    // ---------------------------------------------------------- bundled UI
+    /**
+     * The page UI (histograms, heatmap, swipe animation, styling) ships inside
+     * the APK, so client features do not depend on which server build is
+     * running. Only the data endpoints (/api, /img, /events) reach the server;
+     * the origin stays http://<server>:<port>/ so fetch/SSE remain same-origin.
+     */
+    private WebResourceResponse serveLocalAsset(WebResourceRequest request) {
+        if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+        String path = request.getUrl().getPath();
+        if (path == null) return null;
+        switch (path) {
+            case "/":
+            case "/index.html":
+                return localAsset("web/index.html", "text/html");
+            case "/app.js":
+                return localAsset("web/app.js", "application/javascript");
+            case "/style.css":
+                return localAsset("web/style.css", "text/css");
+            case "/manifest.webmanifest":
+                return localAsset("web/manifest.webmanifest", "application/manifest+json");
+            case "/icon-180.png":
+                return localAsset("web/icon-180.png", "image/png");
+            case "/icon-192.png":
+                return localAsset("web/icon-192.png", "image/png");
+            case "/icon-512.png":
+                return localAsset("web/icon-512.png", "image/png");
+            case "/icon.svg":
+                return localAsset("web/icon.svg", "image/svg+xml");
+            case "/sw.js":
+                // No-op worker: an older server's sw.js must never cache or
+                // replace the UI bundled in this APK.
+                return localScript("self.addEventListener('install',function(){self.skipWaiting();});");
+            default:
+                return null;            // /api, /img, /events -> server
+        }
+    }
+
+    private WebResourceResponse localAsset(String assetPath, String mime) {
+        try {
+            InputStream in = getAssets().open(assetPath);
+            WebResourceResponse response = new WebResourceResponse(mime, "UTF-8", in);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache, no-store");
+            response.setResponseHeaders(headers);
+            return response;
+        } catch (IOException e) {
+            return null;                // fall back to the server's copy
+        }
+    }
+
+    private static WebResourceResponse localScript(String body) {
+        return new WebResourceResponse("application/javascript", "UTF-8",
+                new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
     }
 
     // ------------------------------------------------------------- scanning

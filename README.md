@@ -143,6 +143,17 @@ xcode-select --install        # 只需一次
 - 记住窗口位置和大小
 - PWA，可安装到安卓桌面
 
+## 安卓客户端的界面已内置（v1.2.0 起）
+
+APK 自带整套网页界面（`assets/web/`，由构建脚本从 `static/` 复制）。
+连上服务端时，WebView 拦截 `/`、`/app.js`、`/style.css` 等静态请求返回 APK 里的文件，
+`/api/*`、`/img/*`、`/events` 仍走服务端。
+
+- **界面/交互更新只需升级 APK**，服务端不用跟着重编（v2.2.0 / v2.3.0 / v2.3.1 均可配合使用）
+- 服务端升级只影响数据能力（解码、切图、扫描、端口），已发布 APK 不受影响
+- 改界面流程：更新 `static/` → 运行 `android\build-apk.ps1`（自动同步进 APK）→ 安装新 APK
+- 浏览器 / iPad PWA 仍读取服务端页面，界面更新仍需升级服务端
+
 ## 为什么不做成 Capture One 插件
 
 Capture One 确实有[开发者门户和插件 SDK](https://www.captureone.com/en/partnerships/developer)，但它的插件是**文件进、文件出**型：
