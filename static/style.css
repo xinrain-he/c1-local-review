@@ -10,7 +10,10 @@
   --green: #3ddc84;
   --blue: #4da3ff;
   --purple: #c77dff;
+  --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -30,7 +33,8 @@ body.viewing { overflow: hidden; }
 header#bar {
   position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 10px 14px calc(10px + env(safe-area-inset-top, 0px)) 14px;
+  gap: 12px;
+  padding: calc(10px + var(--safe-t)) calc(14px + var(--safe-r)) 10px calc(14px + var(--safe-l));
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
@@ -92,7 +96,7 @@ main#grid {
 
 #offline {
   position: fixed; left: 50%; transform: translateX(-50%);
-  top: calc(52px + env(safe-area-inset-top, 0px));
+  top: calc(52px + var(--safe-t));
   z-index: 40; display: none;
   background: rgba(255, 77, 77, .92); color: #fff;
   padding: 7px 14px; border-radius: 999px;
@@ -104,7 +108,6 @@ main#grid {
 #viewer {
   position: fixed; inset: 0; z-index: 50; background: #000;
   display: flex; align-items: center; justify-content: center;
-  padding-bottom: var(--safe-b);
 }
 #stage { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: none; }
 #photo { max-width: 100%; max-height: 100%; transform-origin: center center; user-select: none;
@@ -116,52 +119,63 @@ main#grid {
 
 /* histograms */
 #histo-panel {
-  position: absolute; left: 14px; top: calc(62px + env(safe-area-inset-top, 0px));
+  position: absolute; left: calc(14px + var(--safe-l)); top: calc(62px + var(--safe-t));
   z-index: 4; padding: 4px; pointer-events: none;
   background: rgba(6, 8, 12, .68); border: 1px solid rgba(255,255,255,.14);
   border-radius: 8px; backdrop-filter: blur(8px);
 }
-#histo { display: block; width: min(300px, 44vw); height: auto; }
+#histo { display: block; width: min(320px, 62vw); height: auto; }
 .nav {
-  position: absolute; z-index: 2; border: 0; background: rgba(255,255,255,.06); color: #fff;
+  position: absolute; z-index: 2; border: 1px solid rgba(255,255,255,.16);
+  background: rgba(13,15,18,.58); color: #fff;
   font-size: 30px; width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
-  display: grid; place-items: center; backdrop-filter: blur(6px); opacity: .75;
+  display: grid; place-items: center; backdrop-filter: blur(8px); opacity: .95;
 }
 .nav:active { transform: scale(.94); opacity: 1; }
-.nav#prev { left: 12px; top: 50%; transform: translateY(-50%); }
-.nav#next { right: 12px; top: 50%; transform: translateY(-50%); }
+.nav#prev { left: calc(12px + var(--safe-l)); top: 50%; transform: translateY(-50%); }
+.nav#next { right: calc(12px + var(--safe-r)); top: 50%; transform: translateY(-50%); }
 .nav#prev:active, .nav#next:active { transform: translateY(-50%) scale(.94); }
-.nav.close { top: calc(12px + env(safe-area-inset-top, 0px)); right: 12px; font-size: 26px; }
+.nav.close { top: calc(12px + var(--safe-t)); right: calc(12px + var(--safe-r)); font-size: 26px; }
 
 #hud {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
-  padding: 10px 14px calc(14px + var(--safe-b));
+  padding: 8px calc(12px + var(--safe-r)) calc(10px + var(--safe-b)) calc(12px + var(--safe-l));
   background: none;
-  display: flex; flex-direction: column; gap: 8px;
+  display: flex; flex-direction: column; gap: 7px;
+  pointer-events: none;
 }
-#hud .hud-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#hud .hud-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 2px; }
 #hud .name { font-size: 13px; opacity: .95; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   text-shadow: 0 1px 3px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.75); }
 #hud .counter { flex: none; font-size: 12px; color: var(--fg); opacity: .85;
   text-shadow: 0 1px 3px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.75); }
-#hud .hud-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+#hud .hud-actions { display: flex; gap: 8px 10px; align-items: center; flex-wrap: wrap;
+  justify-content: center; pointer-events: auto; }
+#hud .tool-group { display: flex; gap: 6px; align-items: center; }
 #hud .hud-actions .round {
-  background: rgba(255,255,255,.08); border: 0; color: #fff; font-size: 18px;
-  width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+  background: rgba(13,15,18,.62); border: 1px solid rgba(255,255,255,.18); color: #fff; font-size: 18px;
+  width: 36px; height: 36px; border-radius: 50%; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  backdrop-filter: blur(8px);
 }
 #hud .hud-actions .round:active { transform: scale(.94); }
 #hud .hud-actions .pill {
-  background: rgba(255,255,255,.08); border: 1px solid transparent; color: #fff;
-  font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
-  opacity: .65;
+  background: rgba(13,15,18,.62); border: 1px solid rgba(255,255,255,.18); color: #fff;
+  font: inherit; font-size: 12px; min-height: 36px; padding: 0 12px; border-radius: 999px;
+  cursor: pointer; backdrop-filter: blur(8px);
+  display: inline-flex; align-items: center; justify-content: center;
 }
 #hud .hud-actions .pill.on {
-  opacity: 1; border-color: var(--accent); color: var(--accent);
-  box-shadow: 0 0 10px rgba(77,163,255,.35);
+  background: rgba(18,52,92,.86); border-color: var(--accent); color: #9cc9ff;
+  box-shadow: 0 0 0 1px rgba(77,163,255,.3), 0 0 10px rgba(77,163,255,.25);
 }
 
 @media (max-width: 560px) {
-  .nav { width: 44px; height: 44px; font-size: 24px; }
-  #hud .hud-actions { justify-content: center; }
-  #hud .hud-actions .pill { padding: 6px 10px; }
+  .nav { width: 42px; height: 42px; font-size: 24px; }
+  header#bar .chip { padding: 5px 8px; }
+  #hud { gap: 6px; }
+  #hud .hud-actions { gap: 6px 8px; }
+  #hud .tool-group { gap: 5px; }
+  #hud .hud-actions .pill { min-height: 34px; padding: 0 10px; }
+  #hud .hud-actions .round { width: 34px; height: 34px; }
 }
