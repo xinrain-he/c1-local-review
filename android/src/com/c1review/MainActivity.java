@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -70,6 +71,7 @@ public class MainActivity extends Activity {
     private View setup;
     private WebView web;
     private Button gear;
+    private String serverBaseUrl;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private ArrayAdapter<String> adapter;
@@ -137,6 +139,17 @@ public class MainActivity extends Activity {
                         "连不上服务器，检查 IP、端口和电脑防火墙", Toast.LENGTH_LONG).show();
             }
         });
+        // The bundled page's "刷新" button calls back into Java to rebuild
+        // the local UI instead of navigating to the server's (possibly old)
+        // index.html.
+        web.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void reloadUi() {
+                ui.post(() -> {
+                    if (serverBaseUrl != null) loadBundledUi(serverBaseUrl);
+                });
+            }
+        }, "C1Host");
 
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<String>());
         list.setAdapter(adapter);
@@ -203,7 +216,56 @@ public class MainActivity extends Activity {
         setup.setVisibility(View.GONE);
         gear.setVisibility(View.VISIBLE);
         web.setVisibility(View.VISIBLE);
-        web.loadUrl(url);
+        loadBundledUi(url);
+    }
+
+    /**
+     * Loads the UI bundled in the APK directly via loadDataWithBaseURL, with
+     * the server URL as base/history URL. The document origin is therefore
+     * the server origin, so fetch('/api/...'), EventSource('/events') and
+     * /img requests stay same-origin - but the HTML/JS/CSS never come from
+     * the server and cannot be replaced by an old server's static files.
+     */
+    private void loadBundledUi(String baseUrl) {
+        serverBaseUrl = baseUrl;
+        try {
+            String html = buildBundledPage();
+            web.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", baseUrl);
+        } catch (Exception e) {
+            web.loadUrl(baseUrl);       // assets missing: fall back to server
+        }
+    }
+
+    private String readAssetText(String path) throws IOException {
+        try (InputStream in = getAssets().open(path)) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Bundles index.html + style.css + app.js into one self-contained page. */
+    private String buildBundledPage() throws IOException {
+        String html = readAssetText("web/index.html");
+        String css = readAssetText("web/style.css");
+        String js = readAssetText("web/app.js");
+        // The native root view already applies the system-bar insets.
+        String insetReset = ":root{--safe-t:0px;--safe-b:0px;--safe-l:0px;--safe-r:0px;}";
+        String styleTag = "<link rel=\"stylesheet\" href=\"/style.css\">";
+        if (!html.contains(styleTag)) throw new IOException("style tag not found");
+        html = html.replace(styleTag, "<style>\n" + css + "\n" + insetReset + "\n</style>");
+        // Don't request manifest/icons from the server; they are irrelevant
+        // inside the WebView and might 404 on older servers.
+        html = html.replace("<link rel=\"manifest\" href=\"/manifest.webmanifest\">\n", "");
+        html = html.replace("<link rel=\"apple-touch-icon\" href=\"/icon-180.png\">\n", "");
+        String scriptTag = "<script src=\"/app.js\"></script>";
+        if (!html.contains(scriptTag)) throw new IOException("script tag not found");
+        String safeJs = js.replace("</script", "<\\/script");
+        html = html.replace(scriptTag,
+                "<script>window.C1_NO_SW = true;</script>\n<script>\n" + safeJs + "\n</script>");
+        return html;
     }
 
     // ---------------------------------------------------------- system bars
