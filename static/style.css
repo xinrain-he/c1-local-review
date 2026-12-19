@@ -22,6 +22,7 @@ html, body {
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
   overscroll-behavior: none;
 }
+body.viewing { overflow: hidden; }
 
 .hidden { display: none !important; }
 .muted { color: var(--muted); font-size: 12px; }
@@ -107,7 +108,20 @@ main#grid {
 }
 #stage { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; touch-action: none; }
 #photo { max-width: 100%; max-height: 100%; transform-origin: center center; user-select: none;
-  touch-action: none; -webkit-user-drag: none; will-change: transform; }
+  touch-action: none; -webkit-user-drag: none; will-change: transform; display: block; }
+#heat {
+  position: absolute; pointer-events: none; transform-origin: center center;
+  will-change: transform; display: block; border-radius: 2px;
+}
+
+/* histograms */
+#histo-panel {
+  position: absolute; left: 14px; top: calc(62px + env(safe-area-inset-top, 0px));
+  z-index: 4; padding: 4px; pointer-events: none;
+  background: rgba(6, 8, 12, .68); border: 1px solid rgba(255,255,255,.14);
+  border-radius: 8px; backdrop-filter: blur(8px);
+}
+#histo { display: block; width: min(300px, 44vw); height: auto; }
 .nav {
   position: absolute; z-index: 2; border: 0; background: rgba(255,255,255,.06); color: #fff;
   font-size: 30px; width: 52px; height: 52px; border-radius: 50%; cursor: pointer;
@@ -120,21 +134,15 @@ main#grid {
 .nav.close { top: calc(12px + env(safe-area-inset-top, 0px)); right: 12px; font-size: 26px; }
 
 #hud {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
   padding: 34px 14px calc(14px + var(--safe-b));
   background: linear-gradient(transparent, rgba(0,0,0,.82));
-  display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; align-items: end;
+  display: flex; flex-direction: column; gap: 8px;
 }
-#hud .name { font-size: 13px; opacity: .85; grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#hud .counter { grid-column: 2; font-size: 12px; color: var(--muted); }
-#hud .stars { grid-column: 1; display: flex; gap: 2px; }
-#hud .stars button { background: none; border: 0; font-size: 26px; line-height: 1; color: #4a5160; cursor: pointer; padding: 0 3px; }
-#hud .stars button.on { color: var(--yellow); }
-#hud .tags { grid-column: 1; display: flex; gap: 10px; padding-top: 2px; }
-#hud .tags button { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; opacity: .45; }
-#hud .tags button.on { opacity: 1; border-color: #fff; }
-
-#hud .hud-actions { grid-column: 2; display: flex; gap: 6px; align-items: center; }
+#hud .hud-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#hud .name { font-size: 13px; opacity: .85; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hud .counter { flex: none; font-size: 12px; color: var(--muted); }
+#hud .hud-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 #hud .hud-actions .round {
   background: rgba(255,255,255,.08); border: 0; color: #fff; font-size: 18px;
   width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
@@ -152,5 +160,6 @@ main#grid {
 
 @media (max-width: 560px) {
   .nav { width: 44px; height: 44px; font-size: 24px; }
-  #hud .stars button { font-size: 24px; }
+  #hud .hud-actions { justify-content: center; }
+  #hud .hud-actions .pill { padding: 6px 10px; }
 }
