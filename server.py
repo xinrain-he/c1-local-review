@@ -314,8 +314,20 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         with open(full, "rb") as f:
             body = f.read()
-        cache = "no-cache" if full.endswith((".html", ".webmanifest", "sw.js")) \
-            else "public, max-age=3600"
+        if full.endswith(".html"):
+            # Versioned asset URLs: a browser that cached an old app.js under
+            # /app.js must fetch the new script on the next page load, even
+            # when index.html was already refreshed. On-disk index.html stays
+            # untouched so the APK bundler keeps finding its exact tags.
+            ver = __version__.encode("ascii")
+            body = body.replace(b'href="/style.css"',
+                                b'href="/style.css?v=' + ver + b'"')
+            body = body.replace(b'src="/app.js"',
+                                b'src="/app.js?v=' + ver + b'"')
+        if full.endswith((".html", ".js", ".css", ".webmanifest")):
+            cache = "no-store"
+        else:
+            cache = "public, max-age=3600"
         self._send(200, body, ctype, {"Cache-Control": cache})
 
     def stream_events(self):
