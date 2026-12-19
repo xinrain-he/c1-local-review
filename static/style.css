@@ -135,13 +135,15 @@ main#grid {
 
 #hud {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
-  padding: 34px 14px calc(14px + var(--safe-b));
-  background: linear-gradient(transparent, rgba(0,0,0,.82));
+  padding: 10px 14px calc(14px + var(--safe-b));
+  background: none;
   display: flex; flex-direction: column; gap: 8px;
 }
 #hud .hud-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-#hud .name { font-size: 13px; opacity: .85; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#hud .counter { flex: none; font-size: 12px; color: var(--muted); }
+#hud .name { font-size: 13px; opacity: .95; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  text-shadow: 0 1px 3px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.75); }
+#hud .counter { flex: none; font-size: 12px; color: var(--fg); opacity: .85;
+  text-shadow: 0 1px 3px rgba(0,0,0,.9), 0 0 2px rgba(0,0,0,.75); }
 #hud .hud-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 #hud .hud-actions .round {
   background: rgba(255,255,255,.08); border: 0; color: #fff; font-size: 18px;
