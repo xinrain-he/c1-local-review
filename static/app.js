@@ -6,10 +6,17 @@
   const folderEl = $('#folder');
   const countEl = $('#count');
   const viewer = $('#viewer');
+  const stage = $('#stage');
   const photo = $('#photo');
+  const heat = $('#heat');
   const vname = $('#vname');
   const vcounter = $('#vcounter');
   const vfollow = $('#vfollow');
+  const histoPanel = $('#histo-panel');
+  const histoCanvas = $('#histo');
+  const btnLum = $('#hlum');
+  const btnRgb = $('#hrgb');
+  const btnHeat = $('#hheat');
 
   const state = {
     items: new Map(),
@@ -21,6 +28,8 @@
     seen: new Set(),
     fresh: new Set(),
     rev: '',
+    histMode: 'none',   // 'none' | 'lum' | 'rgb'
+    heat: false,
   };
 
   // ---------------------------------------------------------------- utilities
@@ -211,10 +220,284 @@
     document.title = `C1 Local Review · ${state.items.size}`;
   }
 
+  // ------------------------------------------------------------------ history
+  // Analysed from the currently displayed preview (the same pixels on screen).
+  let histCache = null;      // { lum, r, g, b }
+  let histFor = null;        // viewerId (or url) the cache belongs to
+  let heatLut = null;
+
+  function refreshHistogram() {
+    histCache = computeHistogram();
+    histFor = state.viewerId;
+    drawHistogram();
+  }
+
+  function invalidateAnalysis() {
+    histCache = null;
+    histFor = null;
+  }
+
+  function computeHistogram() {
+    if (!photo.naturalWidth || !photo.naturalHeight) return null;
+    const maxSide = 400;
+    const k = Math.min(1, maxSide / Math.max(photo.naturalWidth, photo.naturalHeight));
+    const w = Math.max(1, Math.round(photo.naturalWidth * k));
+    const h = Math.max(1, Math.round(photo.naturalHeight * k));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(photo, 0, 0, w, h);
+    let d;
+    try { d = ctx.getImageData(0, 0, w, h).data; } catch { return null; }
+    const lum = new Uint32Array(256), r = new Uint32Array(256),
+          g = new Uint32Array(256), b = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) {
+      const rr = d[i], gg = d[i + 1], bb = d[i + 2];
+      r[rr]++; g[gg]++; b[bb]++;
+      const l = Math.min(255, (rr * 0.299 + gg * 0.587 + bb * 0.114) | 0);
+      lum[l]++;
+    }
+    return { lum, r, g, b };
+  }
+
+  function smoothBins(bins) {
+    const out = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const a = bins[Math.max(0, i - 1)], b = bins[i], c = bins[Math.min(255, i + 1)];
+      out[i] = (a + 2 * b + c) / 4;
+    }
+    return out;
+  }
+
+  function histCap(bins) {
+    let cap = 0;
+    for (let i = 4; i <= 251; i++) if (bins[i] > cap) cap = bins[i];
+    if (cap <= 0) {
+      for (let i = 0; i < 256; i++) if (bins[i] > cap) cap = bins[i];
+    }
+    return cap || 1;
+  }
+
+  function areaPath(ctx, bins, cap, W, H, fill, line) {
+    const pad = 8;
+    const usable = H - pad * 2;
+    ctx.beginPath();
+    ctx.moveTo(0, H - pad);
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 255) * W;
+      const y = H - pad - Math.min(1, bins[i] / cap) * usable;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, H - pad);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  function drawHistogram() {
+    const W = histoCanvas.width, H = histoCanvas.height;
+    const ctx = histoCanvas.getContext('2d');
+    if (state.histMode === 'none' || !histCache) {
+      ctx.clearRect(0, 0, W, H);
+      histoPanel.classList.add('hidden');
+      return;
+    }
+    histoPanel.classList.remove('hidden');
+    ctx.clearRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over';
+    // quarter grid lines
+    ctx.strokeStyle = 'rgba(255,255,255,.12)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 4; i++) {
+      const x = Math.round((W * i) / 4) + 0.5;
+      ctx.beginPath(); ctx.moveTo(x, 8); ctx.lineTo(x, H - 8); ctx.stroke();
+    }
+    if (state.histMode === 'lum') {
+      const bins = smoothBins(histCache.lum);
+      const cap = histCap(bins);
+      areaPath(ctx, bins, cap, W, H, 'rgba(232,236,242,.22)', 'rgba(232,236,242,.95)');
+    } else {
+      const sr = smoothBins(histCache.r);
+      const sg = smoothBins(histCache.g);
+      const sb = smoothBins(histCache.b);
+      const cap = Math.max(histCap(sr), histCap(sg), histCap(sb));
+      ctx.globalCompositeOperation = 'lighter';
+      areaPath(ctx, sr, cap, W, H, 'rgba(255,80,80,.22)', 'rgba(255,96,96,.95)');
+      areaPath(ctx, sg, cap, W, H, 'rgba(70,255,120,.18)', 'rgba(86,255,140,.95)');
+      areaPath(ctx, sb, cap, W, H, 'rgba(80,140,255,.24)', 'rgba(100,160,255,.95)');
+      ctx.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  function getHeatLut() {
+    if (heatLut) return heatLut;
+    const stops = [
+      [0.00, 0, 0, 8],
+      [0.12, 12, 16, 84],
+      [0.28, 0, 72, 176],
+      [0.45, 0, 172, 204],
+      [0.58, 64, 224, 120],
+      [0.70, 244, 236, 0],
+      [0.82, 255, 132, 0],
+      [0.92, 252, 32, 0],
+      [1.00, 255, 255, 255],
+    ];
+    const lut = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let a = stops[0], b = stops[stops.length - 1];
+      for (let k = 0; k < stops.length - 1; k++) {
+        if (t >= stops[k][0] && t <= stops[k + 1][0]) { a = stops[k]; b = stops[k + 1]; break; }
+      }
+      const span = (b[0] - a[0]) || 1;
+      const f = Math.min(1, Math.max(0, (t - a[0]) / span));
+      lut[i * 3] = Math.round(a[1] + (b[1] - a[1]) * f);
+      lut[i * 3 + 1] = Math.round(a[2] + (b[2] - a[2]) * f);
+      lut[i * 3 + 2] = Math.round(a[3] + (b[3] - a[3]) * f);
+    }
+    heatLut = lut;
+    return lut;
+  }
+
+  function heatBox() {
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const nw = photo.naturalWidth, nh = photo.naturalHeight;
+    if (!sw || !sh || !nw || !nh) return null;
+    const k = Math.min(sw / nw, sh / nh, 1);
+    const dw = Math.max(1, Math.round(nw * k));
+    const dh = Math.max(1, Math.round(nh * k));
+    return {
+      sw, sh, dw, dh,
+      left: Math.round((sw - dw) / 2),
+      top: Math.round((sh - dh) / 2),
+    };
+  }
+
+  function renderHeatmap() {
+    if (!state.heat || !photo.naturalWidth) {
+      heat.classList.add('hidden');
+      return;
+    }
+    const box = heatBox();
+    if (!box) return;
+    const { dw, dh, left, top } = box;
+    const bscale = Math.min(1, 1000 / Math.max(dw, dh));
+    const cw = Math.max(1, Math.round(dw * bscale));
+    const ch = Math.max(1, Math.round(dh * bscale));
+
+    heat.style.left = left + 'px';
+    heat.style.top = top + 'px';
+    heat.style.width = dw + 'px';
+    heat.style.height = dh + 'px';
+    heat.width = cw;
+    heat.height = ch;
+
+    const ctx = heat.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(photo, 0, 0, cw, ch);
+    let img;
+    try { img = ctx.getImageData(0, 0, cw, ch); } catch { return; }
+    const d = img.data;
+    const lut = getHeatLut();
+    for (let i = 0; i < d.length; i += 4) {
+      const l = Math.min(255, (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0);
+      const j = l * 3;
+      d[i] = lut[j];
+      d[i + 1] = lut[j + 1];
+      d[i + 2] = lut[j + 2];
+      d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    heat.classList.remove('hidden');
+    heat.style.transform = photo.style.transform;
+  }
+
+  function ensureAnalysis(force) {
+    if (!photo.naturalWidth) return;
+    if (state.histMode !== 'none') {
+      if (force || histFor !== state.viewerId || !histCache) refreshHistogram();
+      else drawHistogram();
+    } else {
+      drawHistogram();
+    }
+    if (state.heat) renderHeatmap();
+    else heat.classList.add('hidden');
+  }
+
+  function syncAnalysisUi() {
+    btnLum.classList.toggle('on', state.histMode === 'lum');
+    btnRgb.classList.toggle('on', state.histMode === 'rgb');
+    btnHeat.classList.toggle('on', state.heat);
+    histoPanel.classList.toggle('hidden', state.histMode === 'none');
+  }
+
+  function toggleHist(mode) {
+    if (!state.viewerId) return;
+    state.histMode = state.histMode === mode ? 'none' : mode;
+    syncAnalysisUi();
+    if (state.histMode !== 'none') {
+      if (histFor !== state.viewerId || !histCache) refreshHistogram();
+      else drawHistogram();
+    } else {
+      drawHistogram();
+    }
+  }
+
+  function toggleHeat() {
+    if (!state.viewerId) return;
+    state.heat = !state.heat;
+    syncAnalysisUi();
+    if (state.heat) renderHeatmap();
+    else heat.classList.add('hidden');
+  }
+
   // ------------------------------------------------------------------- viewer
+  const SLIDE_MS = 190;
+  let stepping = false;
+  let viewToken = 0;
+  let dragDx = 0;            // finger-follow offset while swiping at 1x
+  let snapTimer = 0;
+  const preloads = new Map();
+
+  function preloadImage(url) {
+    const cached = preloads.get(url);
+    if (cached) return cached.promise;
+    const img = new Image();
+    img.decoding = 'async';
+    const promise = new Promise((resolve) => {
+      img.onload = () => {
+        if (img.decode) img.decode().then(() => resolve(img)).catch(() => resolve(img));
+        else resolve(img);
+      };
+      img.onerror = () => resolve(img);
+      img.src = url;
+    });
+    preloads.set(url, { img, promise });
+    if (preloads.size > 6) {
+      preloads.delete(preloads.keys().next().value);
+    }
+    return promise;
+  }
+
+  function preloadNeighbors() {
+    const list = sorted();
+    const idx = list.findIndex((x) => x.id === state.viewerId);
+    if (idx < 0 || list.length < 2) return;
+    [1, -1].forEach((d) => {
+      const it = list[(idx + d + list.length) % list.length];
+      if (it) preloadImage(imgUrl(it, 'full'));
+    });
+  }
+
   function openViewer(id) {
     const it = state.items.get(id);
     if (!it) return;
+    viewToken++;
+    stepping = false;
+    dragDx = 0;
+    clearTimeout(snapTimer);
     state.viewerId = id;
     state.fresh.delete(id);
     const card = state.cards.get(id);
@@ -222,15 +505,25 @@
     const latest = latestItem();
     if (state.follow && latest && latest.id !== id) setFollow(false);
     viewer.classList.remove('hidden');
+    document.body.classList.add('viewing');
+    setTransitions(0);
+    resetZoom();
     renderHud(it);
     loadPhoto(it);
-    resetZoom();
+    preloadNeighbors();
   }
 
   function closeViewer() {
+    viewToken++;
+    stepping = false;
+    dragDx = 0;
+    clearTimeout(snapTimer);
     state.viewerId = null;
     viewer.classList.add('hidden');
+    document.body.classList.remove('viewing');
     photo.removeAttribute('src');
+    heat.classList.add('hidden');
+    histoPanel.classList.add('hidden');
   }
 
   function renderHud(it) {
@@ -239,11 +532,24 @@
     const idx = list.findIndex((x) => x.id === it.id);
     vcounter.textContent = idx >= 0 ? `${idx + 1} / ${list.length}` : `${list.length} 张`;
     syncFollowUi();
+    syncAnalysisUi();
   }
 
   function loadPhoto(it) {
+    invalidateAnalysis();
+    setTransitions(0);
     photo.src = imgUrl(it, 'full');
   }
+
+  photo.addEventListener('load', () => {
+    invalidateAnalysis();
+    if (stepping) return;          // animation end will refresh once settled
+    ensureAnalysis(true);
+  });
+  photo.addEventListener('error', () => {
+    if (stepping) return;
+    ensureAnalysis(true);
+  });
 
   async function setMeta(id, patch) {
     const it = state.items.get(id);
@@ -267,27 +573,133 @@
     } catch { /* offline: local state still updated */ }
   }
 
+  function snapBack() {
+    dragDx = 0;
+    setTransitions(160, 'cubic-bezier(.22,.61,.36,1)');
+    applyTransform(0);
+    clearTimeout(snapTimer);
+    snapTimer = setTimeout(() => {
+      setTransitions(0);
+      applyTransform(0);
+    }, 190);
+  }
+
   function step(delta) {
+    if (!state.viewerId) return false;
+    if (stepping) { snapBack(); return false; }
     const list = sorted();
-    if (!list.length) return;
+    if (!list.length) return false;
     let idx = list.findIndex((x) => x.id === state.viewerId);
     if (idx < 0) idx = 0;
-    idx = (idx + delta + list.length) % list.length;
-    openViewer(list[idx].id);
+    const next = list[(idx + delta + list.length) % list.length];
+    if (!next || next.id === state.viewerId) return false;
+
+    const url = imgUrl(next, 'full');
+    const token = ++viewToken;
+    const startX = zoom.scale > 1 ? 0 : dragDx;
+    stepping = true;
+    clearTimeout(snapTimer);
+
+    preloadImage(url).then(() => {
+      if (token !== viewToken) return;
+      const dir = delta > 0 ? 1 : -1;
+      const w = Math.max(window.innerWidth || 0, 320);
+      const outX = dir > 0 ? -w : w;
+      const inX = dir > 0 ? w : -w;
+
+      if (zoom.scale > 1) {
+        zoom = { scale: 1, x: 0, y: 0 };
+        setTransitions(0);
+        applyTransform(0);
+      } else {
+        setTransitions(0);
+        applyTransform(startX);
+      }
+      dragDx = 0;
+
+      // 1) slide the current photo out
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (token !== viewToken) return;
+          setTransitions(SLIDE_MS, 'cubic-bezier(.22,.61,.36,1)');
+          const t = `translate(${outX}px, 0px) scale(1)`;
+          photo.style.transform = t;
+          heat.style.transform = t;
+        });
+      });
+
+      setTimeout(() => {
+        if (token !== viewToken) return;
+        // 2) swap to the next photo while it is off-screen
+        state.viewerId = next.id;
+        state.fresh.delete(next.id);
+        const card = state.cards.get(next.id);
+        if (card) card.querySelector('.badge-new')?.remove();
+        const latest = latestItem();
+        if (state.follow && latest && latest.id !== next.id) setFollow(false);
+        renderHud(next);
+        invalidateAnalysis();
+
+        setTransitions(0);
+        zoom = { scale: 1, x: 0, y: 0 };
+        const startTransform = `translate(${inX}px, 0px) scale(1)`;
+        photo.style.transform = startTransform;
+        heat.style.transform = startTransform;
+        heat.classList.add('hidden');
+        photo.src = url;
+
+        // 3) slide the new photo in
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (token !== viewToken) return;
+            setTransitions(SLIDE_MS, 'cubic-bezier(.22,.61,.36,1)');
+            applyTransform(0);
+          });
+        });
+
+        setTimeout(() => {
+          if (token !== viewToken) return;
+          setTransitions(0);
+          applyTransform(0);
+          stepping = false;
+          ensureAnalysis(true);
+          preloadNeighbors();
+        }, SLIDE_MS + 20);
+      }, SLIDE_MS + 15);
+    });
+    return true;
   }
 
   // --------------------------------------------------------------------- zoom
   let zoom = { scale: 1, x: 0, y: 0 };
-  function applyZoom() {
-    photo.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.scale})`;
-  }
-  function resetZoom() { zoom = { scale: 1, x: 0, y: 0 }; applyZoom(); }
 
-  const stage = $('#stage');
+  function setTransitions(ms, easing) {
+    const v = ms > 0 ? `transform ${ms}ms ${easing || 'ease'}` : 'none';
+    photo.style.transition = v;
+    heat.style.transition = v;
+  }
+
+  function applyTransform(extraX) {
+    const t = `translate(${zoom.x + (extraX || 0)}px, ${zoom.y}px) scale(${zoom.scale})`;
+    photo.style.transform = t;
+    heat.style.transform = t;
+  }
+
+  function applyZoom() {
+    applyTransform(zoom.scale > 1 ? 0 : dragDx);
+  }
+  function resetZoom() {
+    zoom = { scale: 1, x: 0, y: 0 };
+    dragDx = 0;
+    applyTransform(0);
+  }
+
   stage.addEventListener('wheel', (e) => {
     e.preventDefault();
+    clearTimeout(snapTimer);
+    setTransitions(0);
     zoom.scale = Math.min(8, Math.max(1, zoom.scale * (e.deltaY < 0 ? 1.12 : 0.9)));
-    if (zoom.scale === 1) { zoom.x = zoom.y = 0; }
+    if (zoom.scale === 1) { zoom.x = zoom.y = 0; dragDx = 0; }
     applyZoom();
   }, { passive: false });
 
@@ -304,6 +716,8 @@
       gesture.panY = zoom.y;
     } else if (gesture.pts.size === 2) {
       gesture.swipe = null;
+      dragDx = 0;
+      setTransitions(0);
       const [a, b] = [...gesture.pts.values()];
       gesture.startDist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       gesture.startScale = zoom.scale;
@@ -344,14 +758,28 @@
   stage.addEventListener('touchstart', (e) => {
     if (e.touches.length === 1 && zoom.scale <= 1) {
       const t = e.touches[0];
-      touchSwipe = { x: t.clientX, y: t.clientY, t: Date.now() };
+      touchSwipe = { x: t.clientX, y: t.clientY, t: Date.now(), horizontal: null };
+      clearTimeout(snapTimer);
+      setTransitions(0);
     } else {
       touchSwipe = null;
+      dragDx = 0;
     }
   }, { passive: true });
 
   stage.addEventListener('touchmove', (e) => {
-    if (touchSwipe && e.touches.length === 1) e.preventDefault();
+    if (!touchSwipe || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchSwipe.x;
+    const dy = t.clientY - touchSwipe.y;
+    if (touchSwipe.horizontal === null && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+      touchSwipe.horizontal = Math.abs(dx) > Math.abs(dy);
+    }
+    if (touchSwipe.horizontal) {
+      e.preventDefault();               // don't let the browser page-scroll
+      dragDx = dx * 0.6;                // photo follows the finger
+      applyTransform(dragDx);
+    }
   }, { passive: false });
 
   stage.addEventListener('touchend', (e) => {
@@ -364,14 +792,27 @@
     const elapsed = Date.now() - start.t;
     if (elapsed < 1200 && Math.abs(dx) > swipeThreshold() &&
         Math.abs(dx) > Math.abs(dy) * 1.2) {
-      step(dx < 0 ? 1 : -1);
+      dragDx = dx * 0.6;
+      if (!step(dx < 0 ? 1 : -1)) snapBack();
+    } else {
+      snapBack();
     }
   }, { passive: true });
 
-  stage.addEventListener('touchcancel', () => { touchSwipe = null; }, { passive: true });
+  stage.addEventListener('touchcancel', () => {
+    touchSwipe = null;
+    snapBack();
+  }, { passive: true });
+
   stage.addEventListener('dblclick', () => {
+    setTransitions(0);
     if (zoom.scale > 1) resetZoom();
-    else { zoom.scale = 2.5; applyZoom(); }
+    else { zoom.scale = 2.5; zoom.x = 0; zoom.y = 0; dragDx = 0; applyZoom(); }
+  });
+
+  window.addEventListener('resize', () => {
+    if (!state.viewerId) return;
+    renderHeatmap();
   });
 
   // ------------------------------------------------------------------ ui wire
@@ -387,6 +828,10 @@
   $('#rotl').addEventListener('click', () => rotateBy(-90));
   $('#rotr').addEventListener('click', () => rotateBy(90));
   viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
+
+  btnLum.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('lum'); });
+  btnRgb.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('rgb'); });
+  btnHeat.addEventListener('click', (e) => { e.stopPropagation(); toggleHeat(); });
 
   $('#sort').addEventListener('click', () => {
     state.sort = state.sort === 'name' ? 'date' : 'name';
@@ -410,6 +855,9 @@
     if (e.key === 'f' || e.key === 'F') return toggleFollow();
     if (e.key === '[') return rotateBy(90);
     if (e.key === ']') return rotateBy(-90);
+    if (e.key === 'h' || e.key === 'H') return toggleHist('lum');
+    if (e.key === 'r' || e.key === 'R') return toggleHist('rgb');
+    if (e.key === 't' || e.key === 'T') return toggleHeat();
   });
 
   // -------------------------------------------------------------------- start
