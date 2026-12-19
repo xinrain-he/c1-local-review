@@ -71,6 +71,8 @@ public class MainActivity extends Activity {
     private View setup;
     private WebView web;
     private Button gear;
+    private Button scanBtn;
+    private boolean scanning;
     private String serverBaseUrl;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -161,8 +163,9 @@ public class MainActivity extends Activity {
             setStatus("已填入 " + f.ip + ":" + f.port + "，点「连接」进入");
         });
 
+        scanBtn = findViewById(R.id.scan);
         findViewById(R.id.connect).setOnClickListener(v -> connect());
-        findViewById(R.id.scan).setOnClickListener(v -> scan());
+        scanBtn.setOnClickListener(v -> scan());
         gear.setOnClickListener(v -> showSetup());
 
         SharedPreferences p = prefs();
@@ -386,17 +389,23 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------- scanning
     private void scan() {
+        if (scanning) return;
         final int defaultPort = parseInt(portEdit.getText().toString(), DEFAULT_PORT);
-        scan(defaultPort);
-    }
-
-    private void scan(final int defaultPort) {
-        setStatus("正在扫描局域网…");
+        scanning = true;
+        scanBtn.setEnabled(false);
+        scanBtn.setText("扫描中…");
         adapter.clear();
         found.clear();
+        adapter.notifyDataSetChanged();
+        String startMsg = "正在扫描局域网…（端口 " + defaultPort + "，请稍候）";
+        setStatus(startMsg);
+        Toast.makeText(this, "正在扫描局域网…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             final List<Found> hits = scanLan(defaultPort);
             ui.post(() -> {
+                scanning = false;
+                scanBtn.setEnabled(true);
+                scanBtn.setText("扫描局域网");
                 found.clear();
                 found.addAll(hits);
                 adapter.clear();
@@ -405,9 +414,17 @@ public class MainActivity extends Activity {
                             "    ·    " + f.items + " 张    ·    v" + f.version);
                 }
                 adapter.notifyDataSetChanged();
-                setStatus(found.isEmpty()
-                        ? "没有找到 C1 Local Review 服务端"
-                        : "找到 " + found.size() + " 个服务端，点选后自动填入地址");
+                final String msg;
+                final String toast;
+                if (found.isEmpty()) {
+                    msg = "扫描结束：没有找到 C1 Local Review 服务端\n请确认电脑端已启动、手机和电脑在同一局域网、端口为 " + defaultPort;
+                    toast = "扫描结束：没有找到服务端";
+                } else {
+                    msg = "扫描结束：找到 " + found.size() + " 个服务端，点选后自动填入地址，再点「连接」";
+                    toast = "扫描结束：找到 " + found.size() + " 个服务端";
+                }
+                setStatus(msg);
+                Toast.makeText(MainActivity.this, toast, Toast.LENGTH_LONG).show();
             });
         }).start();
     }
