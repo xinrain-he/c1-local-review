@@ -48,12 +48,16 @@
       <div class="counter" id="vcounter"></div>
     </div>
     <div class="hud-actions">
-      <button id="hlum" class="pill" title="亮度直方图 (H)">亮度</button>
-      <button id="hrgb" class="pill" title="RGB 直方图 (R)">RGB</button>
-      <button id="hheat" class="pill" title="热力图 (T)">热力图</button>
-      <button id="vfollow" class="pill" title="跟随最新拍摄">跟随</button>
-      <button id="rotl" class="round" title="向左转 90°">↺</button>
-      <button id="rotr" class="round" title="向右转 90°">↻</button>
+      <div class="tool-group analysis" role="group" aria-label="曝光分析">
+        <button id="hlum" class="pill" title="亮度直方图 (H)">亮度</button>
+        <button id="hrgb" class="pill" title="RGB 直方图 (R)">RGB</button>
+        <button id="hheat" class="pill" title="热力图 (T)">热力图</button>
+      </div>
+      <div class="tool-group playback" role="group" aria-label="浏览">
+        <button id="vfollow" class="pill" title="跟随最新拍摄">跟随</button>
+        <button id="rotl" class="round" title="向左转 90°">↺</button>
+        <button id="rotr" class="round" title="向右转 90°">↻</button>
+      </div>
     </div>
   </div>
 </div>

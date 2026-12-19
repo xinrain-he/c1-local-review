@@ -3,10 +3,14 @@ package com.c1review;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Insets;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -24,6 +28,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -81,8 +86,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        Window window = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.setNavigationBarContrastEnforced(false);
+        }
         setContentView(R.layout.activity_main);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        applySystemBarInsets();
 
         setup = findViewById(R.id.setup);
         ipEdit = findViewById(R.id.ip);
@@ -186,6 +206,39 @@ public class MainActivity extends Activity {
         web.loadUrl(url);
     }
 
+    // ---------------------------------------------------------- system bars
+    /**
+     * Android 15 draws apps edge-to-edge behind the status and navigation
+     * bars, and WebView does not expose those insets to CSS safe-area env().
+     * Pad our root view by the real system-bar/cutout/ime insets so the page
+     * header sits below the status bar and the controls stay above the
+     * gesture/three-button navigation bar. CSS safe-area vars are neutralised
+     * in the bundled page (see serveLocalAsset) to avoid double padding.
+     */
+    private void applySystemBarInsets() {
+        final View root = findViewById(R.id.root);
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            int left, top, right, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                bottom = bars.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            v.setPadding(left, top, right, bottom);
+            return insets;
+        });
+        root.requestApplyInsets();
+    }
+
     // ---------------------------------------------------------- bundled UI
     /**
      * The page UI (histograms, heatmap, swipe animation, styling) ships inside
@@ -200,7 +253,7 @@ public class MainActivity extends Activity {
         switch (path) {
             case "/":
             case "/index.html":
-                return localAsset("web/index.html", "text/html");
+                return localIndexPage();
             case "/app.js":
                 return localAsset("web/app.js", "application/javascript");
             case "/style.css":
@@ -221,6 +274,33 @@ public class MainActivity extends Activity {
                 return localScript("self.addEventListener('install',function(){self.skipWaiting();});");
             default:
                 return null;            // /api, /img, /events -> server
+        }
+    }
+
+    /**
+     * Bundled index.html with the CSS safe-area variables zeroed: the native
+     * root view already applies system-bar insets, so in the APK the page must
+     * not add env(safe-area-inset-*) again.
+     */
+    private WebResourceResponse localIndexPage() {
+        try (InputStream in = getAssets().open("web/index.html")) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            String html = new String(buf.toByteArray(), StandardCharsets.UTF_8);
+            String reset = "<style id=\"c1-native-insets\">"
+                    + ":root{--safe-t:0px;--safe-b:0px;--safe-l:0px;--safe-r:0px;}"
+                    + "</style>\n</head>";
+            html = html.replace("</head>", reset);
+            WebResourceResponse response = new WebResourceResponse("text/html", "UTF-8",
+                    new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-cache, no-store");
+            response.setResponseHeaders(headers);
+            return response;
+        } catch (IOException e) {
+            return null;
         }
     }
 
