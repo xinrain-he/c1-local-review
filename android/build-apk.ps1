@@ -30,9 +30,18 @@ New-Item -ItemType Directory -Force -Path $work, $out | Out-Null
 Remove-Item "$work\*" -Recurse -Force -ErrorAction SilentlyContinue
 
 if (-not $Version) {
-    $Version = (Select-String -Path (Join-Path $root "version.py") -Pattern '__version__\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+    $Version = (Select-String -Path (Join-Path $root "android\AndroidManifest.xml") `
+        -Pattern 'android:versionName="([^"]+)"').Matches[0].Groups[1].Value
 }
 $apkName = "C1Review-v$Version.apk"
+
+# Bundle the current web UI in the APK. MainActivity serves these files
+# instead of the server's /, /app.js and /style.css, so client features are
+# upgraded by installing the APK alone - the server can stay on an old build.
+$assets = Join-Path $root "android\assets\web"
+New-Item -ItemType Directory -Force -Path $assets | Out-Null
+Remove-Item "$assets\*" -Recurse -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $root "static\*") $assets -Recurse -Force
 
 Push-Location (Join-Path $root "android")
 try {
@@ -43,6 +52,7 @@ try {
     Write-Host "2/6 aapt2 link"
     New-Item -ItemType Directory -Force -Path "$work\gen" | Out-Null
     & $aapt2 link -o "$work\base.apk" -I $androidJar --manifest AndroidManifest.xml `
+        -A assets `
         --java "$work\gen" --min-sdk-version 24 --target-sdk-version 35 `
         --auto-add-overlay "$work\res.zip"
     if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
