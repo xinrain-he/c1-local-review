@@ -53,8 +53,8 @@ ACCENT = "#4da3ff"
 GREEN = "#3ddc84"
 RED = "#ff4d4d"
 
-DEFAULTS = {"folder": "", "port": 6866, "quality": 82, "interval": 0.6,
-            "autostart": False, "autofollow": False, "raw_only": True,
+DEFAULTS = {"folder": "", "port": 6866, "quality": 90, "interval2": 0.5,
+            "autostart": False, "follow3": False, "raw_only": True,
             "preview_source2": "embedded", "write_xmp": False, "geometry": ""}
 
 
@@ -334,9 +334,24 @@ class App:
         data = dict(DEFAULTS)
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8-sig") as f:
-                data.update(json.load(f))
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                # Old defaults/keys: JPEG quality is now fixed at 90, the scan
+                # interval moved to the new default 0.5s key ("interval2") and
+                # the session-follow option starts off ("follow3").
+                saved.pop("quality", None)
+                saved.pop("interval", None)
+                saved.pop("follow2", None)
+                saved.pop("autofollow", None)
+                data.update(saved)
         except Exception:
             pass
+        data["quality"] = 90
+        data["follow3"] = bool(data.get("follow3", False))
+        try:
+            data["interval2"] = float(data.get("interval2", 0.5))
+        except (TypeError, ValueError):
+            data["interval2"] = 0.5
         return data
 
     def save_settings(self):
@@ -414,14 +429,10 @@ class App:
         opts = ttk.Frame(self.root)
         opts.pack(fill="x", padx=14, pady=(6, 0))
         self.port_var = tk.IntVar(value=self.settings["port"])
-        self.quality_var = tk.IntVar(value=self.settings["quality"])
-        self.interval_var = tk.DoubleVar(value=self.settings["interval"])
+        self.interval_var = tk.DoubleVar(value=self.settings.get("interval2", 0.5))
 
         ttk.Label(opts, text="端口").pack(side="left")
         ttk.Spinbox(opts, from_=1024, to=65535, width=7, textvariable=self.port_var).pack(
-            side="left", padx=(6, 18))
-        ttk.Label(opts, text="JPEG 质量").pack(side="left")
-        ttk.Spinbox(opts, from_=60, to=95, width=5, textvariable=self.quality_var).pack(
             side="left", padx=(6, 18))
         ttk.Label(opts, text="扫描间隔").pack(side="left")
         ttk.Spinbox(opts, from_=0.3, to=3.0, increment=0.1, width=5,
@@ -430,7 +441,7 @@ class App:
 
         self.autostart_var = tk.BooleanVar(value=self.settings.get("autostart", False))
         ttk.Checkbutton(opts, text="自动开服务", variable=self.autostart_var).pack(side="right")
-        self.autofollow_var = tk.BooleanVar(value=self.settings.get("follow2", True))
+        self.autofollow_var = tk.BooleanVar(value=self.settings.get("follow3", False))
         ttk.Checkbutton(opts, text="跟随会话", variable=self.autofollow_var).pack(
             side="right", padx=(0, 14))
         self.raw_only_var = tk.BooleanVar(value=self.settings.get("raw_only", True))
@@ -583,10 +594,10 @@ class App:
         self.trace("start server folder=%s port=%s admin=%s"
                    % (folder, self.port_var.get(), is_admin()))
         self.settings.update(folder=folder, port=self.port_var.get(),
-                             quality=self.quality_var.get(),
-                             interval=float(self.interval_var.get()),
+                             quality=90,
+                             interval2=float(self.interval_var.get()),
                              autostart=bool(self.autostart_var.get()),
-                             follow2=bool(self.autofollow_var.get()),
+                             follow3=bool(self.autofollow_var.get()),
                              raw_only=bool(self.raw_only_var.get()))
         self.save_settings()
         self.clear_log()
@@ -603,7 +614,7 @@ class App:
                 folder,
                 port=self.port_var.get(),
                 interval=float(self.interval_var.get()),
-                quality=self.quality_var.get(),
+                quality=90,
                 log_path=self.log_path,
                 all_images=not bool(self.raw_only_var.get()),
                 preview_source="embedded",

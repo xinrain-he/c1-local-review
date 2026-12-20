@@ -18,6 +18,7 @@ import mimetypes
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 import os
 import queue
+import shutil
 import socket
 import sys
 import threading
@@ -237,7 +238,8 @@ def watch_loop(generation):
 
 
 # ---------------------------------------------------------------------- images
-DISK_CACHE_KINDS = ("thumb",)
+DISK_CACHE_KINDS = ("thumb", "grid", "full")
+_render_events = {}   # cache key -> Event, so concurrent requests render once
 
 
 def image_cache_dir():
@@ -263,38 +265,67 @@ def _remember_image(key, data):
         image_cache[key] = data
 
 
+def clear_image_cache():
+    """Drop the in-memory image cache and this run's on-disk cache."""
+    with state_lock:
+        image_cache.clear()
+        del image_order[:]
+    try:
+        root = os.path.join(cfg.data, "imgcache")
+        if os.path.isdir(root):
+            shutil.rmtree(root, ignore_errors=True)
+    except Exception:
+        pass
+
+
 def get_image(item, kind):
     rotate = int(item.get("rotate") or 0)
     key = (item["id"], item["mtime"], kind, rotate)
-    with state_lock:
-        if key in image_cache:
-            return image_cache[key]
-    # Rendered thumbnails also persist on disk: after the first client (or the
-    # first scroll) they survive server restarts and make the next client's
-    # grid appear immediately, without decoding the RAW again.
-    disk = _disk_cache_path(item, kind, rotate) if kind in DISK_CACHE_KINDS else None
-    if disk:
-        try:
-            with open(disk, "rb") as f:
-                data = f.read()
-            if data:
-                _remember_image(key, data)
-                return data
-        except OSError:
-            pass
-    path = os.path.join(cfg.folder, item["rel"])
-    data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
-    if disk:
-        try:
-            os.makedirs(os.path.dirname(disk), exist_ok=True)
-            tmp = "%s.%d.tmp" % (disk, threading.get_ident())
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, disk)
-        except OSError:
-            pass
-    _remember_image(key, data)
-    return data
+    owner = None
+    # Single-flight: if several clients ask for the same uncached image/size
+    # at once, only the first renders it; the others wait for the result.
+    while True:
+        with state_lock:
+            if key in image_cache:
+                return image_cache[key]
+            ev = _render_events.get(key)
+            if ev is None:
+                ev = threading.Event()
+                _render_events[key] = ev
+                owner = ev
+                break
+        ev.wait(120)
+    try:
+        # Rendered images persist on disk for this program run only (cleared
+        # on exit and again on the next start). A hit skips RAW decode/encode.
+        disk = _disk_cache_path(item, kind, rotate) if kind in DISK_CACHE_KINDS else None
+        if disk:
+            try:
+                with open(disk, "rb") as f:
+                    data = f.read()
+                if data:
+                    _remember_image(key, data)
+                    return data
+            except OSError:
+                pass
+        path = os.path.join(cfg.folder, item["rel"])
+        data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
+        if disk:
+            try:
+                os.makedirs(os.path.dirname(disk), exist_ok=True)
+                tmp = "%s.%d.tmp" % (disk, threading.get_ident())
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, disk)
+            except OSError:
+                pass
+        _remember_image(key, data)
+        return data
+    finally:
+        with state_lock:
+            if _render_events.get(key) is owner:
+                _render_events.pop(key, None)
+        owner.set()
 
 
 # ---------------------------------------------------------------------- server
@@ -527,10 +558,10 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     with state_lock:
         items.clear()
         clients.clear()
-        image_cache.clear()
-        del image_order[:]
         latest_id[0] = None
         last_error[0] = None
+    # Clean leftovers from a previous crash/force-kill before this run starts.
+    clear_image_cache()
 
     if log_path:
         _log_target[0] = log_path
@@ -556,9 +587,9 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
                            key=lambda it: max(it.get("seen") or 0, it["mtime"]))["id"]
 
 
-def start_background(folder, port=8765, host="0.0.0.0", interval=0.6, quality=82,
+def start_background(folder, port=6866, host="0.0.0.0", interval=0.5, quality=90,
                      depth=6, data=None, log_path=None, all_images=False,
-                     preview_source="cache", write_xmp=False):
+                     preview_source="embedded", write_xmp=False):
     """Run the review server inside the caller's process.
 
     Returns the HTTP server so the caller can shut it down. Used by the GUI:
@@ -591,6 +622,7 @@ def stop_background(httpd):
             httpd.server_close()
         except Exception:
             pass
+    clear_image_cache()
 
 
 def main():
@@ -598,9 +630,9 @@ def main():
     ap.add_argument("--folder", required=True, help="folder to watch (Capture One Capture folder)")
     ap.add_argument("--port", type=int, default=6866)
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--interval", type=float, default=0.6, help="scan interval seconds")
+    ap.add_argument("--interval", type=float, default=0.5, help="scan interval seconds")
     ap.add_argument("--depth", type=int, default=6, help="max subfolder depth to scan")
-    ap.add_argument("--quality", type=int, default=82)
+    ap.add_argument("--quality", type=int, default=90)
     ap.add_argument("--data", default=os.path.join(os.path.expanduser("~"), ".c1-local-review"))
     ap.add_argument("--log", default=None, help="write log lines to this file")
     ap.add_argument("--all-images", action="store_true",
@@ -632,6 +664,13 @@ def main():
         httpd.serve_forever()
     except KeyboardInterrupt:
         log("bye")
+    finally:
+        _stop_event.set()
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+        clear_image_cache()
 
 
 if __name__ == "__main__":
