@@ -463,6 +463,7 @@ class App:
         ttk.Button(actions, text="打开浏览器", command=self.open_browser).pack(side="left", padx=8)
         ttk.Button(actions, text="复制地址", command=self.copy_url).pack(side="left")
         ttk.Button(actions, text="打开日志", command=self.open_log).pack(side="left", padx=8)
+        ttk.Button(actions, text="清空缓存", command=self.clear_cache).pack(side="left", padx=8)
         if IS_WIN:
             ttk.Button(actions, text="放行防火墙", command=self.allow_firewall).pack(side="left")
 
@@ -676,13 +677,41 @@ class App:
         self.root.clipboard_append(self.urls[0])
         self.append_log("已复制: " + self.urls[0])
 
+    def clear_cache(self):
+        if not messagebox.askyesno(
+                "清空缓存",
+                "清空缩略图和大图的硬盘缓存？\n下次查看会重新生成。",
+                parent=self.root):
+            return
+        try:
+            review_server.clear_image_cache()
+            self.append_log("图片缓存已清空")
+            self.trace("disk/memory image cache cleared manually")
+        except Exception as exc:
+            self.append_log("清空缓存失败: %s" % exc)
+
     def on_close(self):
         try:
             self.settings["geometry"] = self.root.geometry()
             self.save_settings()
         except Exception:
             pass
+        choice = messagebox.askyesnocancel(
+            "退出 CL Review",
+            "退出前是否清空图片缓存？\n\n"
+            "是：清空缩略图和大图硬盘缓存（下次重新生成）\n"
+            "否：保留缓存（下次启动直接使用）\n"
+            "取消：不退出",
+            parent=self.root)
+        if choice is None:
+            return
         self.stop()
+        if choice:
+            try:
+                review_server.clear_disk_cache()
+                self.trace("disk image cache cleared on exit")
+            except Exception as exc:
+                self.trace("clear disk cache failed: %r" % exc)
         self.root.destroy()
 
     # ---------------------------------------------------------------- state

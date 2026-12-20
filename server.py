@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import mimetypes
+from collections import OrderedDict
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 import os
@@ -39,9 +40,9 @@ items = {}          # id -> {"id","name","rel","size","mtime","rating","color"}
 latest_id = [None]
 clients = set()     # queues of dict events
 last_error = [None]
-image_cache = {}    # (id, mtime, size) -> bytes
-image_order = []
-CACHE_MAX = 240
+image_cache = OrderedDict()   # cache key -> bytes, least recently used first
+_image_key_counts = {}        # image id -> number of cached variants
+MEM_IMAGE_MAX = 100           # keep the latest 100 images in memory (LRU)
 
 cfg = argparse.Namespace()
 
@@ -257,25 +258,51 @@ def _disk_cache_path(item, kind, rotate):
 
 def _remember_image(key, data):
     with state_lock:
-        if key not in image_cache:
-            if len(image_order) >= CACHE_MAX:
-                old = image_order.pop(0)
-                image_cache.pop(old, None)
-            image_order.append(key)
+        if key in image_cache:
+            image_cache.move_to_end(key)
+            image_cache[key] = data
+            return
         image_cache[key] = data
+        iid = key[0]
+        _image_key_counts[iid] = _image_key_counts.get(iid, 0) + 1
+        # Evict whole images from the LRU end until at most 100 distinct
+        # images (any number of size/rotation variants each) remain.
+        while len(_image_key_counts) > MEM_IMAGE_MAX:
+            old_key, _ = image_cache.popitem(last=False)
+            old_id = old_key[0]
+            left = _image_key_counts.get(old_id, 1) - 1
+            if left <= 0:
+                _image_key_counts.pop(old_id, None)
+            else:
+                _image_key_counts[old_id] = left
 
 
-def clear_image_cache():
-    """Drop the in-memory image cache and this run's on-disk cache."""
+def _cache_data_root():
+    return getattr(cfg, "data", None) or os.path.join(os.path.expanduser("~"),
+                                                      ".c1-local-review")
+
+
+def clear_memory_cache():
+    """Clear only the in-memory image cache (disk cache stays)."""
     with state_lock:
         image_cache.clear()
-        del image_order[:]
+        _image_key_counts.clear()
+
+
+def clear_disk_cache():
+    """Remove this user's persistent rendered-image disk cache."""
     try:
-        root = os.path.join(cfg.data, "imgcache")
+        root = os.path.join(_cache_data_root(), "imgcache")
         if os.path.isdir(root):
             shutil.rmtree(root, ignore_errors=True)
     except Exception:
         pass
+
+
+def clear_image_cache():
+    """Clear both memory and disk image caches (manual clear)."""
+    clear_memory_cache()
+    clear_disk_cache()
 
 
 def get_image(item, kind):
@@ -287,6 +314,7 @@ def get_image(item, kind):
     while True:
         with state_lock:
             if key in image_cache:
+                image_cache.move_to_end(key)   # LRU: keep recently used hot
                 return image_cache[key]
             ev = _render_events.get(key)
             if ev is None:
@@ -296,8 +324,10 @@ def get_image(item, kind):
                 break
         ev.wait(120)
     try:
-        # Rendered images persist on disk for this program run only (cleared
-        # on exit and again on the next start). A hit skips RAW decode/encode.
+        # Rendered images persist on disk across runs (the user chooses on
+        # exit whether to clear them; manual "清空缓存" also removes them).
+        # The key includes mtime/size/rotate/RENDER_REV/quality, so a hit is
+        # always the right pixels and skips RAW decode/encode.
         disk = _disk_cache_path(item, kind, rotate) if kind in DISK_CACHE_KINDS else None
         if disk:
             try:
@@ -560,8 +590,9 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
         clients.clear()
         latest_id[0] = None
         last_error[0] = None
-    # Clean leftovers from a previous crash/force-kill before this run starts.
-    clear_image_cache()
+    # Only the in-memory cache is reset here. The persistent disk cache is
+    # kept across runs and reused when the render key still matches.
+    clear_memory_cache()
 
     if log_path:
         _log_target[0] = log_path
@@ -622,7 +653,7 @@ def stop_background(httpd):
             httpd.server_close()
         except Exception:
             pass
-    clear_image_cache()
+    clear_memory_cache()
 
 
 def main():
@@ -670,7 +701,7 @@ def main():
             httpd.server_close()
         except Exception:
             pass
-        clear_image_cache()
+        clear_memory_cache()
 
 
 if __name__ == "__main__":
