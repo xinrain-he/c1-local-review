@@ -72,7 +72,7 @@ def _valid_jpeg(blob, min_w=160, min_h=120):
 
 # Bump whenever the rendering pipeline changes. It is part of every image URL,
 # so browsers cannot keep serving an image rendered by an older version.
-RENDER_REV = "7"
+RENDER_REV = "8"
 
 # "cache"  -> prefer Capture One's proxy (adjusted, supports Nikon HE)
 # "embedded" -> always use the JPEG the camera wrote into the RAW
@@ -275,26 +275,110 @@ ORIENTATION_OPS = {
 
 
 def raw_orientation(path):
-    """EXIF orientation from the RAW's TIFF header (0x0112)."""
+    """EXIF orientation from a RAW file's metadata.
+
+    TIFF-based RAWs store tag 0x0112 in the IFD at the start of the file.
+    Canon CR3 is ISO-BMFF: orientation lives in the TIFF header inside the
+    CMT1 sub-box of the Canon metadata uuid (moov/uuid/CMT1).
+    """
     try:
+        if path.lower().endswith(".cr3"):
+            try:
+                with open(path, "rb") as f:
+                    size = os.fstat(f.fileno()).st_size
+                    value = _cr3_orientation(f, size)
+                if value != 1:
+                    return value
+            except Exception:
+                pass
         with open(path, "rb") as f:
             head = f.read(512 * 1024)
-        if head[:2] not in (b"II", b"MM"):
-            return 1
-        bo = "<" if head[:2] == b"II" else ">"
-        offset = struct.unpack(bo + "I", head[4:8])[0]
-        if not (8 <= offset < len(head) - 2):
-            return 1
-        count = struct.unpack(bo + "H", head[offset:offset + 2])[0]
-        for i in range(min(count, 512)):
-            entry = offset + 2 + i * 12
-            if entry + 12 > len(head):
-                break
-            tag = struct.unpack(bo + "H", head[entry:entry + 2])[0]
-            if tag == 0x0112:
-                return struct.unpack(bo + "H", head[entry + 8:entry + 10])[0] or 1
+        return _tiff_orientation(head, 0)
     except Exception:
-        pass
+        return 1
+
+
+# Canon CR3 CMT uuid (moov -> uuid -> CMT1/CMT2/CMT3/CMT4/THMB).
+CR3_CMT_GUID = bytes.fromhex("85c0b687820f11e08111f4ce462b6a48")
+
+
+def _tiff_orientation(data, start=0):
+    """Read tag 0x0112 from IFD0 of a TIFF header at data[start:]."""
+    if len(data) < start + 10 or data[start:start + 2] not in (b"II", b"MM"):
+        return 1
+    bo = "<" if data[start:start + 2] == b"II" else ">"
+    offset = struct.unpack(bo + "I", data[start + 4:start + 8])[0]
+    pos = start + offset
+    if pos + 2 > len(data):
+        return 1
+    count = struct.unpack(bo + "H", data[pos:pos + 2])[0]
+    for i in range(min(count, 512)):
+        entry = pos + 2 + i * 12
+        if entry + 12 > len(data):
+            break
+        tag = struct.unpack(bo + "H", data[entry:entry + 2])[0]
+        if tag == 0x0112:
+            value = struct.unpack(bo + "H", data[entry + 8:entry + 10])[0]
+            return value if 1 <= value <= 8 else 1
+    return 1
+
+
+def _parse_cr3_moov(data, start):
+    """Find the Canon metadata uuid inside a moov box and read CMT1."""
+    i, end = start, len(data)
+    while i + 8 <= end:
+        size = struct.unpack(">I", data[i:i + 4])[0]
+        typ = data[i + 4:i + 8]
+        hdr = 8
+        if size == 1:
+            if i + 16 > end:
+                break
+            size = struct.unpack(">Q", data[i + 8:i + 16])[0]
+            hdr = 16
+        elif size == 0:
+            size = end - i
+        if size < hdr or i + size > end:
+            break
+        if typ == b"uuid" and i + hdr + 16 <= end \
+                and data[i + hdr:i + hdr + 16] == CR3_CMT_GUID:
+            j = i + hdr + 16
+            uend = i + size
+            while j + 8 <= uend:
+                csize = struct.unpack(">I", data[j:j + 4])[0]
+                ctype = data[j + 4:j + 8]
+                if csize < 8 or j + csize > uend:
+                    break
+                if ctype == b"CMT1":
+                    return _tiff_orientation(data, j + 8)
+                j += csize
+        i += size
+    return 1
+
+
+def _cr3_orientation(f, file_size):
+    """Walk top-level ISO-BMFF boxes, then inspect moov for CMT1."""
+    pos = 0
+    while pos + 8 <= file_size:
+        f.seek(pos)
+        hdr = f.read(16)
+        if len(hdr) < 8:
+            break
+        size = struct.unpack(">I", hdr[:4])[0]
+        typ = hdr[4:8]
+        hdrlen = 8
+        if size == 1:
+            if len(hdr) < 16:
+                break
+            size = struct.unpack(">Q", hdr[8:16])[0]
+            hdrlen = 16
+        elif size == 0:
+            size = file_size - pos
+        if size < hdrlen or pos + size > file_size:
+            break
+        if typ == b"moov":
+            f.seek(pos)
+            return _parse_cr3_moov(f.read(min(size, 64 * 1024 * 1024)), hdrlen)
+        pos += size
     return 1
 
 
