@@ -129,8 +129,16 @@ xcode-select --install        # 只需一次
 - 递归扫描子目录（默认 6 层），Catalog 的 `Originals/年/月/日/批次/` 也能读到
 - **自动忽略隐藏文件**：macOS 在移动硬盘上生成的 AppleDouble 资源文件 `._xxxxx.ARW` / `._xxxxx.JPG`、
   `.DS_Store`、`__MACOSX` 等不会出现在列表里（提示：这些是 macOS 的资源分叉文件，不是照片）
-- 已验证的 RAW：Sony ARW、Panasonic RW2、Fujifilm RAF（GFX100，按 RAF 文件头定位预览，
-  不扫描 100 MB 压缩数据）
+- **已验证的 RAW**（v2.4.4，用 206 个真实样本 / 11 个品牌 / 201 个型号 / 约 7.17GB 实测）：
+  Sony ARW、Canon CR2/CR3、Nikon NEF、Fujifilm RAF、Panasonic RW2、Olympus/OM System ORF/ORI、DNG、
+  Leica、Hasselblad 3FR/FFF、Samsung SRW、Sigma X3F；`.ORI` 也加入默认 RAW 扫描
+  - **CR3 HEVC/HDR 预览**：部分新机（如 EOS R8、EOS R5 Mark II 的某些 RAW）的 `PRVW` 不是 JPEG 而是
+    `hvcC + IMGD` HEVC；v2.4.4 用 pillow-heif 解码并裁回可见的 1620×1080（此前无预览）
+  - TIFF/DNG 预览优先读 `JPEGInterchangeFormat`/JPEG strip 元数据；修复了大型 JPEG 头里出现 `FF D9`
+    导致 Leica SL 只取 720×480 缩略图的问题（现取到 6000×4000 内嵌 JPEG）
+  - `GET /api/state` 的每项新增 `make` / `model`（从 TIFF/CR3 CMT1/RAF 头读取，实测 204/206 有型号；
+    X3F 仅识别 `SIGMA`，型号未解析）
+  - 详细报告与逐文件覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
 - **触屏手势**：全屏里**左滑下一张、右滑上一张**；放大后用单指拖动平移，双指捏合缩放
 - **滑动动画**：手指拖动时图片跟手位移，松手后滑出、下一张从侧边滑入（按钮、方向键同样有滑动动画）
@@ -147,8 +155,8 @@ xcode-select --install        # 只需一次
   - 内存缓存按最近使用顺序保留最近 **100 张图**（含大图/缩略图变体，LRU）
 - 大图仍按需加载 2560px；JPEG 默认质量 90
 - **方向修正**：内嵌 JPEG 的 EXIF 方向优先，没有就用 RAW 的方向（0x0112）；
-  Canon CR3 从 `moov/uuid/CMT1` 的 TIFF IFD0 读取（已验证 R5 Mark II 的 `.cr3`，方向 8）；
-  两种预览模式走同一套规则
+  Canon CR3 从 `moov/uuid/CMT1` 的 TIFF IFD0 读取（R5 Mark II 的 `.cr3` 方向 8 已验证）；
+  HEVC CR3 解码出的预览没有 EXIF，同样回退到 CMT1；两种预览模式走同一套规则
 - **手动旋转**：查看器里 `↺` / `↻`（键盘 `[` `]`），按图保存，任何歪的图都能转正
   （适马 X3F 没有可读的方向信息，只能手动）
 - 按名称或时间排序
@@ -192,9 +200,14 @@ Capture One 确实有[开发者门户和插件 SDK](https://www.captureone.com/e
 
 - **预览是直出**，不含 Capture One 的调色、裁剪。要成片效果需要另接导出流程。
 - **跟随的是"最新文件"**，不是"摄影师当前选中哪张"。后者需要 Mac 上的 AppleScript 桥。
-- **内嵌预览的分辨率取决于相机**：Panasonic RW2 是 1920×1440，Sony ARW 常见 1616×1080。
-  全屏放大就到这个上限，不是程序压缩的。
-- CR3 等新容器的内嵌 JPEG 抽取是尽力而为，个别机型可能失败（失败时界面会留空并记日志）。
+- **内嵌预览的分辨率取决于相机/文件**：Panasonic RW2 常见 1920×1440，Sony ARW 常见 1616×1080；
+  Leica T / TL 的 DNG 内只有 720×480 预览（Pillow 直接打开也一样），全屏放大就到这个上限，不是程序压缩的。
+- **Hasselblad 的 3FR/FFF 没有可用的标准内嵌 JPEG**（X1D、X1D II 50C、X2D 100C 三个样本）：
+  会回退到 Pillow 直接打开 TIFF 中的预览帧，分别只有 1440×1080、1181×885、1295×971，画质有限；
+  新增的 X2D II 100C 3FR 有 3888×2918 内嵌 JPEG 可正常取到。
+- **X3F 没有可读的方向信息，只能手动**；品牌可识别为 SIGMA，型号未从 X3F 解析。
+- CR3 等新容器的内嵌预览抽取是尽力而为；HEVC CR3 需要 `pillow-heif`（requirements.txt 已包含），
+  未安装时会退回“无预览”，不会崩溃。样本库仍缺 7 个型号（见样本 `_missing.csv`），未在本版实测。
 - 单机服务，适合一个拍摄现场；不做多机同步。
 - macOS 版未签名，首次打开需要手动放行。
 
@@ -312,6 +325,6 @@ cd c1-local-review\tools
 你可以自由使用、修改、分发和商用，只需保留版权声明与许可证文本。
 
 - **示例照片例外**：`samples/` 目录中的 JPG/ARW 示例文件仅用于功能测试与演示，**不随 MIT 许可证授权**，版权归原拍摄者所有。
-- **第三方组件**：Pillow、pillow-jxl-plugin、PyInstaller 等依赖遵循各自许可证；再分发打包产物时请保留它们的许可声明。
+- **第三方组件**：Pillow、pillow-jxl-plugin、pillow-heif（含 libheif/libde265 等）、PyInstaller 等依赖遵循各自许可证；再分发打包产物时请保留它们的许可声明。
 - **名称与图标**：CL Review 的名称、图标不随代码许可证授予商标或品牌使用权；本项目为独立工具，与 Capture One 官方无关。
 
