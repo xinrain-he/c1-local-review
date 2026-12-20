@@ -39,6 +39,7 @@ Set-Content -Path "build\version_info.txt" -Value $vi -Encoding ASCII
 $common = @(
     "--noconfirm", "--clean", "--windowed",
     "--icon", "asset\icon.ico",
+    "--collect-all", "pillow_jxl", "--collect-all", "pillow_heif",
     "--add-data", "static;static",
     "--version-file", "build\version_info.txt",
     "app.py"

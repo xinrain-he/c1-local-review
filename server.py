@@ -192,13 +192,24 @@ def scan_once(first=False):
                 info["rating"] = 0
                 info["color"] = 0
                 info["rotate"] = 0
+                try:
+                    info["make"], info["model"] = preview.camera_info(
+                        os.path.join(cfg.folder, info["rel"]))
+                except Exception:
+                    info["make"], info["model"] = "", ""
                 # "Latest" means newest arrival: a photo copied in from an old
                 # card keeps its camera timestamp, so compare arrival time too.
                 info["seen"] = info["mtime"] if first else time.time()
                 items[iid] = info
                 added.append(info)
             elif (cur["size"], cur["mtime"]) != (info["size"], info["mtime"]):
-                cur.update(size=info["size"], mtime=info["mtime"])
+                try:
+                    make, model = preview.camera_info(
+                        os.path.join(cfg.folder, info["rel"]))
+                except Exception:
+                    make, model = "", ""
+                cur.update(size=info["size"], mtime=info["mtime"],
+                           make=make, model=model)
                 changed.append(cur)
         for iid in list(items):
             if iid not in found:

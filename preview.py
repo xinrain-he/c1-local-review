@@ -6,6 +6,7 @@ already a normal image. This is what makes the client feel instant.
 """
 import io
 import os
+import re
 import struct
 import threading
 import time
@@ -19,6 +20,13 @@ try:  # registers the JPEG XL plugin used by Capture One's .cop proxies
 except Exception:
     HAS_JXL = False
 
+try:  # HEVC/HDR previews in some newer Canon CR3 files
+    import pillow_heif
+
+    HAS_HEIF = True
+except Exception:
+    HAS_HEIF = False
+
 JPEG_SOI = b"\xff\xd8\xff"
 JPEG_EOI = b"\xff\xd9"
 
@@ -26,14 +34,20 @@ JPEG_EOI = b"\xff\xd9"
 DIRECT_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp"}
 RAW_EXTS = {
     ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng",
-    ".raf", ".orf", ".rw2", ".pef", ".srw", ".3fr", ".fff", ".iiq", ".mos",
+    ".raf", ".orf", ".ori", ".rw2", ".pef", ".srw", ".3fr", ".fff", ".iiq", ".mos",
     ".mrw", ".x3f", ".erf", ".mef", ".rwl", ".raw", ".kdc", ".dcr",
 }
 IMAGE_EXTS = DIRECT_EXTS | RAW_EXTS
 
 
 def _scan_jpegs(data):
-    """Return (start, end) spans of every JPEG datastream found in data."""
+    """Return (start, end) spans of every complete JPEG datastream.
+
+    RAW sensor data can contain a false SOI (FF D8 FF) followed by an EOI
+    much later (or no EOI at all). The first real preview JPEG may start
+    after such an SOI; a false SOI is skipped when another SOI occurs before
+    its "EOI" instead of swallowing the nested real preview.
+    """
     spans = []
     i = 0
     n = len(data)
@@ -44,6 +58,10 @@ def _scan_jpegs(data):
         e = data.find(JPEG_EOI, s + 3)
         if e < 0:
             break
+        nxt = data.find(JPEG_SOI, s + 3, e)
+        if nxt >= 0:
+            i = nxt        # false start; retry at the nested/real SOI
+            continue
         spans.append((s, e + 2))
         i = e + 2
     return spans
@@ -51,6 +69,82 @@ def _scan_jpegs(data):
 
 _blob_cache = {}
 _blob_lock = threading.Lock()
+
+
+def _tiff_preview_spans(data):
+    """Byte ranges of JPEG previews declared by TIFF/DNG metadata tables.
+
+    Large previews can contain FF D9 inside header segments, so byte-scanning
+    for the next EOI is unreliable. TIFF tags give exact offsets/lengths:
+    JPEGInterchangeFormat/Length (0x0201/0x0202), and DNG/JPEG-compressed
+    strips or tiles (compression=7). Handles chains/SubIFDs (Sony ARW, DNG).
+    """
+    if data[:2] not in (b"II", b"MM"):
+        return []
+    bo = "<" if data[:2] == b"II" else ">"
+    spans = []
+    seen = set()
+    pending = []
+    try:
+        pending.append(struct.unpack_from(bo + "I", data, 4)[0])
+    except Exception:
+        return []
+    while pending and len(seen) < 64:
+        off = pending.pop()
+        if off in seen or off < 8 or off + 2 > len(data):
+            continue
+        seen.add(off)
+        try:
+            n = struct.unpack_from(bo + "H", data, off)[0]
+        except Exception:
+            continue
+        if not (0 < n <= 512) or off + 2 + n * 12 > len(data):
+            continue
+        tags = {}
+        for i in range(n):
+            e = off + 2 + i * 12
+            tag, typ, count = struct.unpack_from(bo + "HHI", data, e)
+            if tag not in (0x0103, 0x0106, 0x0111, 0x0117, 0x0144, 0x0145,
+                           0x014a, 0x0201, 0x0202, 0x8769):
+                continue
+            raw = data[e + 8:e + 12]
+            if tag in (0x0103, 0x0106, 0x0201, 0x0202):
+                if typ == 3:
+                    tags[tag] = struct.unpack_from(bo + "H", raw, 0)[0]
+                elif typ == 4:
+                    tags[tag] = struct.unpack_from(bo + "I", raw, 0)[0]
+                continue
+            if typ != 4 or not (0 < count <= 1024):
+                continue
+            if count == 1:
+                arr = [struct.unpack_from(bo + "I", raw, 0)[0]]
+            else:
+                vo = struct.unpack_from(bo + "I", raw, 0)[0]
+                if vo + 4 * count > len(data):
+                    continue
+                arr = list(struct.unpack_from(bo + "%dI" % count, data, vo))
+            tags[tag] = arr
+        if tags.get(0x0201) and tags.get(0x0202):
+            o, ln = tags[0x0201], tags[0x0202]
+            if 0 < o < len(data) and 0 < ln <= len(data) - o:
+                spans.append((o, o + ln))
+        if tags.get(0x0103) == 7:
+            for ot, lt in ((0x0111, 0x0117), (0x0144, 0x0145)):
+                offs, lens = tags.get(ot), tags.get(lt)
+                if offs and lens and len(offs) == len(lens) and len(offs) <= 8:
+                    for o, ln in zip(offs, lens):
+                        if 0 < o < len(data) and 0 < ln <= len(data) - o:
+                            spans.append((o, o + ln))
+        for key in (0x014a, 0x8769):
+            pending.extend(tags.get(key) or [])
+        nxt_pos = off + 2 + n * 12
+        if nxt_pos + 4 <= len(data):
+            nxt = struct.unpack_from(bo + "I", data, nxt_pos)[0]
+            if nxt:
+                pending.append(nxt)
+    return spans
+
+
 _BLOB_CACHE_MAX = 32
 
 RAF_MAGIC = b"FUJIFILMCCD-RAW"
@@ -72,7 +166,7 @@ def _valid_jpeg(blob, min_w=160, min_h=120):
 
 # Bump whenever the rendering pipeline changes. It is part of every image URL,
 # so browsers cannot keep serving an image rendered by an older version.
-RENDER_REV = "8"
+RENDER_REV = "9"
 
 # "cache"  -> prefer Capture One's proxy (adjusted, supports Nikon HE)
 # "embedded" -> always use the JPEG the camera wrote into the RAW
@@ -184,6 +278,129 @@ def _raf_preview(path):
         return None
 
 
+def _bmff_box(typ, payload):
+    return struct.pack(">I", 8 + len(payload)) + typ + payload
+
+
+def _bmff_fullbox(typ, payload, version=0, flags=0):
+    return _bmff_box(typ, bytes([version]) + flags.to_bytes(3, "big") + payload)
+
+
+def _cr3_hevc_jpeg(data):
+    """Decode the HEVC/HDR preview some newer Canon CR3 bodies store in PRVW.
+
+    Canon's preview uuid contains PRVW -> CISZ, hvcC, colr, pixi, IMGD (four
+    length-prefixed HEVC slices). Wrap hvcC + the NALs in a minimal HEIF and
+    let pillow-heif decode it. PRVW advertises the visible 1620x1080 area
+    while HEVC codes a padded 1664x1088 frame, so crop back to the visible
+    size. Returns JPEG bytes, or None when this is not that layout or
+    pillow-heif is unavailable.
+    """
+    try:
+        if not HAS_HEIF:
+            return None
+        guid = bytes.fromhex("eaf42b5e1c984b88b9fbb7dc406e4d16")
+        u = data.find(guid)
+        if u < 0:
+            return None
+        p = data.find(b"PRVW", u, u + 4096)
+        if p < 8:
+            return None
+        box_start = p - 4
+        size = struct.unpack(">I", data[box_start:box_start + 4])[0]
+        if size < 32 or box_start + size > len(data):
+            return None
+        payload = data[p + 4:box_start + size]
+        if len(payload) < 16:
+            return None
+        w, h = struct.unpack(">HH", payload[6:10])
+        if not (0 < w <= 16384 and 0 < h <= 16384):
+            return None
+        hvcC = colr = pixi = sample = None
+        pos = 16
+        while pos + 8 <= len(payload):
+            sz = struct.unpack(">I", payload[pos:pos + 4])[0]
+            typ = payload[pos + 4:pos + 8]
+            if sz < 8 or pos + sz > len(payload):
+                break
+            if typ == b"hvcC":
+                hvcC = payload[pos + 8:pos + sz]
+            elif typ == b"colr":
+                colr = payload[pos + 8:pos + sz]
+            elif typ == b"pixi":
+                pixi = payload[pos + 8:pos + sz]
+            elif typ == b"IMGD":
+                body = payload[pos + 8:pos + sz]
+                if len(body) >= 8:
+                    sample = body[4:]   # skip IMGD's inner length
+            pos += sz
+        if not (hvcC and sample and len(hvcC) >= 23):
+            return None
+        if (hvcC[21] & 3) != 3:       # need 4-byte NAL length prefixes
+            return None
+
+        def make_heic(coded_w, coded_h):
+            ftyp = _bmff_box(b"ftyp", b"heic" + struct.pack(">I", 0) + b"mif1heic")
+            hdlr = _bmff_fullbox(b"hdlr", struct.pack(">I", 0) + b"pict"
+                                 + b"\0" * 12 + b"\0")
+            pitm = _bmff_fullbox(b"pitm", struct.pack(">H", 1))
+            infe = _bmff_fullbox(b"infe", struct.pack(">HH", 1, 0) + b"hvc1"
+                                 + b"preview\0", version=2)
+            iinf = _bmff_fullbox(b"iinf", struct.pack(">H", 1) + infe)
+            props = [_bmff_box(b"hvcC", hvcC),
+                     _bmff_fullbox(b"ispe", struct.pack(">II", coded_w, coded_h))]
+            if colr:
+                props.append(_bmff_box(b"colr", colr))
+            if pixi:
+                props.append(_bmff_box(b"pixi", pixi))
+            ipco = _bmff_box(b"ipco", b"".join(props))
+            assoc = bytes([0x81] + list(range(2, len(props) + 1)))
+            ipma = _bmff_fullbox(b"ipma", struct.pack(">I", 1)
+                                 + struct.pack(">H", 1)
+                                 + bytes([len(assoc)]) + assoc)
+            iprp = _bmff_box(b"iprp", ipco + ipma)
+
+            def build(offset):
+                iloc_payload = (struct.pack(">BBH", 0x44, 0, 1)
+                                + struct.pack(">HHH", 1, 0, 0)
+                                + struct.pack(">H", 1)
+                                + struct.pack(">II", offset, len(sample)))
+                iloc = _bmff_fullbox(b"iloc", iloc_payload, version=1)
+                meta = _bmff_fullbox(b"meta", hdlr + pitm + iinf + iloc + iprp)
+                return ftyp + meta + _bmff_box(b"mdat", sample)
+            out0 = build(0)
+            mdat_payload = out0.find(b"mdat") + 4
+            return build(mdat_payload)
+
+        # Codec frame is padded to CTU alignment; try the usual 64px (then
+        # 32/16px) alignment and finally the visible size itself.
+        candidates = []
+        for align in (64, 32, 16, 1):
+            cw = (w + align - 1) // align * align
+            ch = (h + align - 1) // align * align
+            if (cw, ch) not in candidates:
+                candidates.append((cw, ch))
+        for cw, ch in candidates:
+            try:
+                heif = pillow_heif.open_heif(io.BytesIO(make_heic(cw, ch)),
+                                             convert_hdr_to_8bit=True)
+                im = heif.to_pillow()
+                im.load()
+            except Exception:
+                continue
+            if im.width < w or im.height < h:
+                continue
+            if im.size != (w, h):
+                im = im.crop((0, 0, w, h))
+            out = io.BytesIO()
+            im.convert("RGB").save(out, "JPEG", quality=95, optimize=True,
+                                   progressive=True)
+            return out.getvalue()
+    except Exception:
+        pass
+    return None
+
+
 def embedded_jpeg(path):
     """Return the best embedded JPEG as bytes, or None.
 
@@ -213,7 +430,12 @@ def embedded_jpeg(path):
         # RAW data can contain byte sequences that look like a JPEG start.
         # Picking the biggest span alone can land on a bogus one, so walk
         # candidates from largest to smallest and keep the first that decodes.
-        spans = sorted(_scan_jpegs(data), key=lambda s: s[1] - s[0], reverse=True)
+        # TIFF/DNG tag-declared previews are added too: a JPEG header can
+        # contain FF D9, defeating a plain EOI byte search (e.g. Leica SL).
+        spans = _scan_jpegs(data)
+        if data[:2] in (b"II", b"MM"):
+            spans = list(set(spans) | set(_tiff_preview_spans(data)))
+        spans = sorted(spans, key=lambda s: s[1] - s[0], reverse=True)
         for start, end in spans[:24]:
             candidate = data[start:end]
             if len(candidate) > MAX_SPAN:
@@ -221,6 +443,10 @@ def embedded_jpeg(path):
             if _valid_jpeg(candidate):
                 blob = candidate
                 break
+        # Newer Canon bodies may store the preview as HEVC (PRVW with hvcC
+        # and IMGD) instead of a JPEG stream.
+        if blob is None and os.path.splitext(path)[1].lower() == ".cr3":
+            blob = _cr3_hevc_jpeg(data)
 
     if key is not None:
         with _blob_lock:
@@ -380,6 +606,85 @@ def _cr3_orientation(f, file_size):
             return _parse_cr3_moov(f.read(min(size, 64 * 1024 * 1024)), hdrlen)
         pos += size
     return 1
+
+
+def _tiff_camera_info(data, start=0):
+    """Read Make (0x010f) / Model (0x0110) strings from a TIFF IFD0."""
+    try:
+        if len(data) < start + 8 or data[start:start + 2] not in (b"II", b"MM"):
+            return None
+        bo = "<" if data[start:start + 2] == b"II" else ">"
+        off = struct.unpack_from(bo + "I", data, start + 4)[0] + start
+        if off + 2 > len(data):
+            return None
+        n = struct.unpack_from(bo + "H", data, off)[0]
+        out = {}
+        for i in range(min(n, 200)):
+            e = off + 2 + i * 12
+            if e + 12 > len(data):
+                break
+            tag, typ, count = struct.unpack_from(bo + "HHI", data, e)
+            if tag not in (0x010f, 0x0110) or typ != 2 or not (0 < count < 256):
+                continue
+            if count <= 4:
+                raw = data[e + 8:e + 8 + count]
+            else:
+                vo = struct.unpack_from(bo + "I", data, e + 8)[0] + start
+                if vo + count > len(data):
+                    continue
+                raw = data[vo:vo + count]
+            out[tag] = raw.split(b"\0")[0].decode("utf-8", "replace").strip()
+        return out.get(0x010f, ""), out.get(0x0110, "")
+    except Exception:
+        return None
+
+
+def camera_info(path):
+    """Best-effort (make, model) from RAW container metadata.
+
+    TIFF/DNG/ARW/NEF/CR2/ORF/RW2 make/model live in IFD0. Canon CR3 stores
+    them in moov/uuid(CMT)/CMT1's TIFF header, Fujifilm RAF in the 16-byte
+    header model field, and X3F is recognized as Sigma (its model table is
+    not parsed here). No reliance on the embedded JPEG's EXIF, which most
+    camera RAW formats omit.
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(2 * 1024 * 1024)
+    except OSError:
+        return "", ""
+    try:
+        if head[:16] == b"FUJIFILMCCD-RAW ":
+            m = re.search(rb"FUJIFILMCCD-RAW [0-9A-Fa-f]{4}[0-9A-Fa-f]{8}([^\x00]+)",
+                          head[:64])
+            if m:
+                return "FUJIFILM", m.group(1).decode("ascii", "replace").strip()
+            return "FUJIFILM", ""
+        if head[:4] == b"FOVb":
+            return "SIGMA", ""
+        if head[4:8] == b"ftyp" and head[8:12] == b"crx ":
+            u = head.find(bytes.fromhex("85c0b687820f11e08111f4ce462b6a48"))
+            if u >= 0:
+                q = u + 16
+                while q + 8 <= len(head):
+                    sz = struct.unpack_from(">I", head, q)[0]
+                    typ = head[q + 4:q + 8]
+                    if sz < 8 or q + sz > len(head):
+                        break
+                    if typ == b"CMT1":
+                        got = _tiff_camera_info(head, q + 8)
+                        if got:
+                            return got
+                        break
+                    q += sz
+            return "Canon", ""
+        if head[:2] in (b"II", b"MM"):
+            got = _tiff_camera_info(head)
+            if got:
+                return got
+    except Exception:
+        pass
+    return "", ""
 
 
 def _find_cot(path):
