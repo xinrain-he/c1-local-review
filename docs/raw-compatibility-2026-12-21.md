@@ -159,10 +159,22 @@
 - DPReview、photographyblog.com、fotopolis.pl 的样张以及桌面 `test` 原有复制样本仅为本地学习，
   许可受限/未知，不得再分发。来源与许可以样本 `_manifest.csv` 为准。
 
-## 7. 复测建议命令
+## 7. 复测工具与建议命令
+
+仓库已加入只读审计脚本 `tools/audit_raw_samples.py`（不复制/修改样本）：
 
 ```powershell
-# 只读扫描样本（服务端自身扫描逻辑）
+python tools\audit_raw_samples.py --root "D:\Desktop\test\sample" `
+  --csv docs\raw-coverage-latest.csv --json .tmp\raw-audit-latest.json
+```
+
+脚本会递归扫描、逐个提取/解码/渲染缩略图与大图、识别 make/model，并统计预览方式；有文件失败时退出码为 1。
+本报告发布前用该脚本复跑：`recursive scan: 206; manifest: 206; not scanned: 0; ok=206 error=0;
+methods={'embedded_jpeg': 203, 'pillow_direct_fallback': 3}`（4 线程约 40 秒）。
+
+只测扫描数量也可以：
+
+```powershell
 python -c "import preview,server; server.cfg.exts=preview.RAW_EXTS; print(sum(1 for _ in server.iter_images(r'D:\Desktop\test\sample',6)))"
 ```
 
