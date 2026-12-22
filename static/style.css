@@ -122,14 +122,41 @@ main#grid {
   50%, 100% { opacity: .15; }
 }
 
-/* histograms */
-#histo-panel {
+/* histograms + heatmap colour legend */
+#analysis-stack {
   position: absolute; left: calc(14px + var(--safe-l)); top: calc(62px + var(--safe-t));
-  z-index: 4; padding: 4px; pointer-events: none;
+  z-index: 4; display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  max-width: calc(100% - 28px - var(--safe-l) - var(--safe-r));
+  pointer-events: none;
+}
+#histo-panel {
+  padding: 4px; pointer-events: none;
   background: rgba(6, 8, 12, .68); border: 1px solid rgba(255,255,255,.14);
   border-radius: 8px; backdrop-filter: blur(8px);
 }
 #histo { display: block; width: min(320px, 62vw); height: auto; }
+#heat-legend {
+  width: min(280px, 56vw); padding: 5px 7px 4px;
+  background: rgba(6, 8, 12, .76); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 8px; backdrop-filter: blur(8px);
+}
+#heat-legend .heat-legend-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 10px; margin-bottom: 3px; color: #dbe3ee;
+  font-size: 11px; line-height: 1.25; white-space: nowrap;
+}
+#heat-legend .heat-legend-head span:last-child {
+  color: #aeb8c6; font-variant-numeric: tabular-nums; letter-spacing: .02em;
+}
+#heat-scale {
+  display: block; width: 100%; height: 13px; border-radius: 3px;
+  border: 1px solid rgba(255,255,255,.2);
+}
+#heat-legend .heat-ticks {
+  display: flex; justify-content: space-between; margin-top: 2px;
+  color: #aeb8c6; font-size: 10px; line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
 .nav {
   position: absolute; z-index: 2; border: 1px solid rgba(255,255,255,.16);
   background: rgba(13,15,18,.58); color: #fff;
@@ -205,5 +232,11 @@ main#grid {
   .nav { width: 38px; height: 38px; font-size: 22px; }
   .nav.close { width: 38px; height: 38px; font-size: 22px; top: calc(10px + var(--safe-t)); }
   .nav#prev, .nav#next { top: calc((100% - (44px + var(--safe-b))) / 2); }
-  #histo-panel { top: calc(54px + var(--safe-t)); }
+  #analysis-stack {
+    left: calc(62px + var(--safe-l)); top: calc(54px + var(--safe-t));
+    flex-direction: row; align-items: flex-start; gap: 8px;
+    max-width: calc(100% - 76px - var(--safe-l) - var(--safe-r));
+  }
+  #histo { width: min(300px, 38vw); }
+  #heat-legend { width: min(250px, 30vw); }
 }

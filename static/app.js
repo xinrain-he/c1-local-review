@@ -15,6 +15,8 @@
   const vfollow = $('#vfollow');
   const histoPanel = $('#histo-panel');
   const histoCanvas = $('#histo');
+  const heatLegend = $('#heat-legend');
+  const heatScale = $('#heat-scale');
   const btnLum = $('#hlum');
   const btnRgb = $('#hrgb');
   const btnHeat = $('#hheat');
@@ -365,6 +367,23 @@
     return lut;
   }
 
+  function drawHeatScale() {
+    if (!heatScale) return;
+    const w = heatScale.width, h = heatScale.height;
+    const ctx = heatScale.getContext('2d');
+    const img = ctx.createImageData(w, h);
+    const lut = getHeatLut();
+    for (let x = 0; x < w; x++) {
+      const l = Math.round(x * 255 / (w - 1));
+      const r = lut[l * 3], g = lut[l * 3 + 1], b = lut[l * 3 + 2];
+      for (let y = 0; y < h; y++) {
+        const i = (y * w + x) * 4;
+        img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
   function heatBox() {
     const sw = stage.clientWidth, sh = stage.clientHeight;
     const nw = photo.naturalWidth, nh = photo.naturalHeight;
@@ -481,6 +500,8 @@
     btnHeat.classList.toggle('on', state.heat);
     btnClip.classList.toggle('on', state.highlight);
     histoPanel.classList.toggle('hidden', state.histMode === 'none');
+    heatLegend.classList.toggle('hidden', !state.heat);
+    if (state.heat) drawHeatScale();
   }
 
   function toggleHist(mode) {
@@ -583,6 +604,7 @@
     heat.classList.add('hidden');
     clip.classList.add('hidden');
     histoPanel.classList.add('hidden');
+    heatLegend.classList.add('hidden');
   }
 
   function renderHud(it) {
