@@ -619,6 +619,8 @@ _META_TAGS = {
     0x9003: "taken", 0x9004: "digitized", 0x920a: "focal_mm",
     0x9201: "shutter_apex", 0x9202: "aperture_apex",
     0x9204: "exposure_bias", 0xa405: "focal_35mm", 0xa434: "lens",
+    # Panasonic RW2 private IFD0 ISO fields (used only for IIU files below).
+    0x0017: "pana_iso17", 0x0037: "pana_iso37",
 }
 
 
@@ -830,6 +832,16 @@ def raw_metadata(path):
 
     out["make"] = _clean_meta_text(raw.get("make")) or default_make
     out["model"] = _clean_meta_text(raw.get("model")) or default_model
+    # Panasonic RW2 stores ISO in private IFD0 tags 0x0017 / 0x0037 instead of
+    # the standard Exif 0x8827 tag. Verified against LibRaw truth for 34/34
+    # RW2 samples (older bodies use 0x0017, several newer ones only 0x0037).
+    if not _first_num(raw.get("iso")) and (
+            head[:4] == b"IIU\x00" or out["make"].lower() == "panasonic"):
+        for key in ("pana_iso17", "pana_iso37"):
+            iso_private = _first_num(raw.get(key))
+            if iso_private and iso_private > 0:
+                raw["iso"] = iso_private
+                break
     iso = _first_num(raw.get("iso"))
     if iso is not None and 0 < iso < 65535:
         out["iso"] = int(round(iso))
