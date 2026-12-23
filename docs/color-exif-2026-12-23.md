@@ -121,10 +121,29 @@ im.save(out, "JPEG", **save_args)
 - **204/206 个文件的 `orientation` 与预览实际采用的 `orientation_for()` 完全一致**；仅 X3F 两个无方向信息
   （预览按 1，API 为 null）。
 - 两个 RAF（X-A3 方向 8、X-H2 方向 6）的 RAW 头方向为 1，但我们从内嵌 JPEG EXIF 读方向，已与预览一致。
-- `make` 206 个（X3F 为 `SIGMA`）；RW2 的 24 个缺 ISO、26 个缺镜头来自标准 EXIF 缺失（未解析 Panasonic 私有 MakerNote）；
+- `make` 206 个（X3F 为 `SIGMA`）；RW2 的 24 个缺 ISO、26 个缺镜头来自标准 EXIF 缺失（未解析 Panasonic 私有 MakerNote），
+  Nikon Z fc 也缺 ISO（标准 ExifIFD 无 0x8827 标签，共 25 个缺 ISO）；
   部分 ARW/CR2/NEF 的 `FNumber=0` / `FocalLength=0` / 镜头 `----` 是相机占位，统一归一化为 null；
   Hasselblad 3 个回退文件也读到各自可用的镜头/参数（X1D 3FR 缺镜头名）。
 - 7 个未收集型号（见样本 `_missing.csv`）未实测。
+
+### 2.3 与 `raw-learning/reference/raw-reference.csv` 的独立真值核对
+
+参考表 `truth_iso / truth_shutter_s / truth_fnumber / truth_focal_mm` 来自 LibRaw 0.23 `rawinfo`（204/206 有值，缺 2 个 X3F）。逐文件比较结果：
+
+| 字段 | 可比较真值 | 与 API 一致 | 差异说明 |
+|---|---:|---:|---|
+| `shutter_s` | 204 | **204 / 204** | 相对 2% 内完全一致 |
+| `aperture` | 204（其中 6 个真值 0 占位） | **198 / 198 有效值**；6 个占位双方均为空 | 无差异 |
+| `focal_mm` | 204（其中 6 个真值 0） | **198 / 198 有效值** | 12 个仅因真值取整（如 18.2→18.0、26.5→26.0、95.6→96.0），差 ≤0.8mm；原 EXIF 带小数，API 保留小数 |
+| `iso` | 204 | **179 / 204** | 缺 25：24 个 Panasonic RW2 + 1 个 Nikon Z fc；LibRaw 能从 MakerNote 得到，但这些文件的**标准 ExifIFD 没有 0x8827 ISO 标签**（RW2/Z fc 实测），不是解析边界漏读 |
+| `orientation` | 参考表 `cl_orientation` 206 | **206 / 206 一致** | 使用同一实测结果作交叉验证 |
+
+- 参考表的 `embedded JPEG 标准 EXIF 仅 40 个（全部 RAF）` 与我们的实测一致；
+  之前交接中“43 个内嵌 JPEG 有 EXIF”的说法已更正：另外 3 个 Hasselblad 是 Pillow 直读 TIFF/EXIF，不是内嵌 JPEG。
+- `lens` 在参考表中没有独立真值列，未做该表的交叉核对；镜头 169/206 来自 RAW/JPEG EXIF。
+- 参考表的 `raw_shooting` 可作为后续补 Panasonic/Nikon MakerNote ISO 的测试真值，但当前服务端不依赖 LibRaw。
+- 没有修改 `raw-learning/reference/` 中的参考表；关联键为 `relative_path`。
 
 ## 3. 复测与验证命令
 
