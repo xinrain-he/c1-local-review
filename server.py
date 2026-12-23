@@ -193,10 +193,15 @@ def scan_once(first=False):
                 info["color"] = 0
                 info["rotate"] = 0
                 try:
-                    info["make"], info["model"] = preview.camera_info(
+                    meta = preview.raw_metadata(
                         os.path.join(cfg.folder, info["rel"]))
                 except Exception:
-                    info["make"], info["model"] = "", ""
+                    meta = {}
+                info["make"] = meta.get("make") or ""
+                info["model"] = meta.get("model") or ""
+                for key in ("iso", "shutter_s", "aperture", "focal_mm",
+                            "lens", "taken_at", "orientation"):
+                    info[key] = meta.get(key)
                 # "Latest" means newest arrival: a photo copied in from an old
                 # card keeps its camera timestamp, so compare arrival time too.
                 info["seen"] = info["mtime"] if first else time.time()
@@ -204,12 +209,16 @@ def scan_once(first=False):
                 added.append(info)
             elif (cur["size"], cur["mtime"]) != (info["size"], info["mtime"]):
                 try:
-                    make, model = preview.camera_info(
+                    meta = preview.raw_metadata(
                         os.path.join(cfg.folder, info["rel"]))
                 except Exception:
-                    make, model = "", ""
+                    meta = {}
                 cur.update(size=info["size"], mtime=info["mtime"],
-                           make=make, model=model)
+                           make=meta.get("make") or "",
+                           model=meta.get("model") or "")
+                for key in ("iso", "shutter_s", "aperture", "focal_mm",
+                            "lens", "taken_at", "orientation"):
+                    cur[key] = meta.get(key)
                 changed.append(cur)
         for iid in list(items):
             if iid not in found:

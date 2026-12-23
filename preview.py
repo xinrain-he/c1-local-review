@@ -5,11 +5,13 @@ embedded in the RAW file (as-shot look), or decode the file directly when it is
 already a normal image. This is what makes the client feel instant.
 """
 import io
+import math
 import os
 import re
 import struct
 import threading
 import time
+from datetime import datetime
 
 from PIL import Image, ImageOps
 
@@ -166,7 +168,7 @@ def _valid_jpeg(blob, min_w=160, min_h=120):
 
 # Bump whenever the rendering pipeline changes. It is part of every image URL,
 # so browsers cannot keep serving an image rendered by an older version.
-RENDER_REV = "9"
+RENDER_REV = "10"
 
 # "cache"  -> prefer Capture One's proxy (adjusted, supports Nikon HE)
 # "embedded" -> always use the JPEG the camera wrote into the RAW
@@ -394,7 +396,7 @@ def _cr3_hevc_jpeg(data):
                 im = im.crop((0, 0, w, h))
             out = io.BytesIO()
             im.convert("RGB").save(out, "JPEG", quality=95, optimize=True,
-                                   progressive=True)
+                                   progressive=True, subsampling=0)
             return out.getvalue()
     except Exception:
         pass
@@ -608,83 +610,260 @@ def _cr3_orientation(f, file_size):
     return 1
 
 
-def _tiff_camera_info(data, start=0):
-    """Read Make (0x010f) / Model (0x0110) strings from a TIFF IFD0."""
+_TIFF_TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1,
+                   8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
+_META_TAGS = {
+    0x010f: "make", 0x0110: "model", 0x0112: "orientation",
+    0x0132: "datetime", 0x8769: "exif_ifd",
+    0x829a: "exposure_time", 0x829d: "fnumber", 0x8827: "iso",
+    0x9003: "taken", 0x9004: "digitized", 0x920a: "focal_mm",
+    0x9201: "shutter_apex", 0x9202: "aperture_apex",
+    0x9204: "exposure_bias", 0xa405: "focal_35mm", 0xa434: "lens",
+}
+
+
+def _clean_meta_text(value):
+    if isinstance(value, (bytes, bytearray)):
+        value = value.split(b"\0", 1)[0].decode("utf-8", "replace")
+    if not isinstance(value, str):
+        return ""
+    return value.replace("\x00", "").strip()
+
+
+def _first_num(value):
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    if value is None:
+        return None
     try:
-        if len(data) < start + 8 or data[start:start + 2] not in (b"II", b"MM"):
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _decode_tiff_value(data, bo, base, typ, count, raw4):
+    """Decode one TIFF entry value; only small scalar/string metadata tags."""
+    size = _TIFF_TYPE_SIZE.get(typ, 1) * count
+    if size < 0 or size > 1024 * 1024:
+        return None
+    if count > 4096 and typ != 7:
+        return None
+    if size <= 4:
+        buf = raw4[:size]
+    else:
+        off = struct.unpack_from(bo + "I", raw4, 0)[0]
+        pos = base + off
+        if off <= 0 or pos + size > len(data):
             return None
-        bo = "<" if data[start:start + 2] == b"II" else ">"
-        off = struct.unpack_from(bo + "I", data, start + 4)[0] + start
-        if off + 2 > len(data):
-            return None
-        n = struct.unpack_from(bo + "H", data, off)[0]
-        out = {}
-        for i in range(min(n, 200)):
-            e = off + 2 + i * 12
-            if e + 12 > len(data):
-                break
-            tag, typ, count = struct.unpack_from(bo + "HHI", data, e)
-            if tag not in (0x010f, 0x0110) or typ != 2 or not (0 < count < 256):
-                continue
-            if count <= 4:
-                raw = data[e + 8:e + 8 + count]
-            else:
-                vo = struct.unpack_from(bo + "I", data, e + 8)[0] + start
-                if vo + count > len(data):
-                    continue
-                raw = data[vo:vo + count]
-            out[tag] = raw.split(b"\0")[0].decode("utf-8", "replace").strip()
-        return out.get(0x010f, ""), out.get(0x0110, "")
+        buf = data[pos:pos + size]
+    try:
+        if typ == 2:
+            return buf.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+        if typ == 3:
+            return list(struct.unpack_from(bo + "%dH" % count, buf)) if count else []
+        if typ in (4, 13):
+            return list(struct.unpack_from(bo + "%dI" % count, buf)) if count else []
+        if typ == 8:
+            return list(struct.unpack_from(bo + "%dh" % count, buf)) if count else []
+        if typ == 9:
+            return list(struct.unpack_from(bo + "%di" % count, buf)) if count else []
+        if typ in (5, 10):
+            vals = []
+            code = "I" if typ == 5 else "i"
+            for i in range(count):
+                num, den = struct.unpack_from(bo + code + code, buf, i * 8)
+                vals.append(float(num) / float(den) if den else None)
+            return vals
+        return list(buf)
     except Exception:
         return None
 
 
-def camera_info(path):
-    """Best-effort (make, model) from RAW container metadata.
+def _read_tiff_ifd(data, base, bo, ifd_off):
+    """Read the metadata tags we expose from one TIFF IFD (IFD0 or ExifIFD)."""
+    if ifd_off <= 0 or base + ifd_off + 2 > len(data):
+        return {}, None
+    n = struct.unpack_from(bo + "H", data, base + ifd_off)[0]
+    if n <= 0 or n > 512:
+        return {}, None
+    out = {}
+    exif_ptr = None
+    for i in range(n):
+        e = base + ifd_off + 2 + i * 12
+        if e + 12 > len(data):
+            break
+        tag, typ, count = struct.unpack_from(bo + "HHI", data, e)
+        name = _META_TAGS.get(tag)
+        if name is None:
+            continue
+        val = _decode_tiff_value(data, bo, base, typ, count, data[e + 8:e + 12])
+        if val is None:
+            continue
+        if name == "exif_ifd":
+            exif_ptr = _first_num(val)
+            continue
+        out[name] = val
+    return out, exif_ptr
 
-    TIFF/DNG/ARW/NEF/CR2/ORF/RW2 make/model live in IFD0. Canon CR3 stores
-    them in moov/uuid(CMT)/CMT1's TIFF header, Fujifilm RAF in the 16-byte
-    header model field, and X3F is recognized as Sigma (its model table is
-    not parsed here). No reliance on the embedded JPEG's EXIF, which most
-    camera RAW formats omit.
+
+def _tiff_metadata(data, start=0, follow_exif=True):
+    """Make/Model + common shooting EXIF from a TIFF header at data[start:]."""
+    try:
+        if len(data) < start + 8 or data[start:start + 2] not in (b"II", b"MM"):
+            return {}
+        bo = "<" if data[start:start + 2] == b"II" else ">"
+        ifd_off = struct.unpack_from(bo + "I", data, start + 4)[0]
+        out, exif_ptr = _read_tiff_ifd(data, start, bo, ifd_off)
+        if follow_exif and exif_ptr:
+            sub, _ = _read_tiff_ifd(data, start, bo, int(exif_ptr))
+            for key, val in sub.items():
+                if key not in ("make", "model"):
+                    out[key] = val
+        return out
+    except Exception:
+        return {}
+
+
+_PIL_EXIF_NAMES = {
+    271: "make", 272: "model", 274: "orientation", 306: "datetime",
+    33434: "exposure_time", 33437: "fnumber", 34855: "iso",
+    36867: "taken", 37386: "focal_mm", 42036: "lens",
+}
+
+
+def _pillow_exif_metadata(blob):
+    out = {}
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            ex = im.getexif()
+            sub = ex.get_ifd(0x8769) if ex else {}
+            for tag, name in _PIL_EXIF_NAMES.items():
+                val = ex.get(tag)
+                if val is None:
+                    val = sub.get(tag) if sub else None
+                if val is not None:
+                    out[name] = val
+    except Exception:
+        pass
+    return out
+
+
+def _cr3_metadata(head):
+    """CMT1 carries Make/Model/Orientation; CMT2 is the Exif IFD (Tv/Av/ISO/lens)."""
+    out = {}
+    u = head.find(bytes.fromhex("85c0b687820f11e08111f4ce462b6a48"))
+    if u < 0:
+        return out
+    q = u + 16
+    while q + 8 <= len(head):
+        sz = struct.unpack_from(">I", head, q)[0]
+        typ = head[q + 4:q + 8]
+        if sz < 8 or q + sz > len(head):
+            break
+        if typ == b"CMT1":
+            out.update(_tiff_metadata(head, q + 8))
+        elif typ == b"CMT2":
+            exif = _tiff_metadata(head, q + 8, follow_exif=False)
+            for key, val in exif.items():
+                if key not in ("make", "model"):
+                    out[key] = val
+        q += sz
+    return out
+
+
+def _normalize_taken_at(value):
+    text = _clean_meta_text(value)
+    if not text:
+        return None
+    for fmt in ("%Y:%m:%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(text[:19], fmt).strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            pass
+    return None
+
+
+def raw_metadata(path):
+    """Best-effort camera/exposure metadata from a RAW container.
+
+    Returns a JSON-ready dict:
+      make, model (strings, "" unknown); iso (int|None); shutter_s (seconds);
+      aperture (f-number); focal_mm; lens; taken_at (camera-local ISO time,
+      no timezone); orientation (1..8).
+
+    TIFF-based RAWs (ARW/NEF/CR2/ORF/ORI/RW2/DNG/SRW/3FR/FFF) come from
+    IFD0 + ExifIFD. Canon CR3 reads CMT1 (Make/Model/Orientation) and CMT2
+    (Exif tags). Fujifilm RAF reads EXIF from its embedded JPEG. X3F is
+    recognized as SIGMA but its metadata tables are not parsed (all None).
     """
+    out = {"make": "", "model": "", "iso": None, "shutter_s": None,
+           "aperture": None, "focal_mm": None, "lens": None,
+           "taken_at": None, "orientation": None}
     try:
         with open(path, "rb") as f:
-            head = f.read(2 * 1024 * 1024)
+            head = f.read(4 * 1024 * 1024)
     except OSError:
-        return "", ""
+        return out
+    raw = {}
+    default_make = ""
+    default_model = ""
     try:
         if head[:16] == b"FUJIFILMCCD-RAW ":
+            default_make = "FUJIFILM"
             m = re.search(rb"FUJIFILMCCD-RAW [0-9A-Fa-f]{4}[0-9A-Fa-f]{8}([^\x00]+)",
                           head[:64])
             if m:
-                return "FUJIFILM", m.group(1).decode("ascii", "replace").strip()
-            return "FUJIFILM", ""
-        if head[:4] == b"FOVb":
-            return "SIGMA", ""
-        if head[4:8] == b"ftyp" and head[8:12] == b"crx ":
-            u = head.find(bytes.fromhex("85c0b687820f11e08111f4ce462b6a48"))
-            if u >= 0:
-                q = u + 16
-                while q + 8 <= len(head):
-                    sz = struct.unpack_from(">I", head, q)[0]
-                    typ = head[q + 4:q + 8]
-                    if sz < 8 or q + sz > len(head):
-                        break
-                    if typ == b"CMT1":
-                        got = _tiff_camera_info(head, q + 8)
-                        if got:
-                            return got
-                        break
-                    q += sz
-            return "Canon", ""
-        if head[:2] in (b"II", b"MM"):
-            got = _tiff_camera_info(head)
-            if got:
-                return got
+                default_model = m.group(1).decode("ascii", "replace").strip()
+            blob = embedded_jpeg(path)
+            if blob:
+                raw = _pillow_exif_metadata(blob)
+        elif head[:4] == b"FOVb":
+            default_make = "SIGMA"
+        elif head[4:8] == b"ftyp" and head[8:12] == b"crx ":
+            default_make = "Canon"
+            raw = _cr3_metadata(head)
+        elif head[:2] in (b"II", b"MM"):
+            raw = _tiff_metadata(head, 0)
     except Exception:
-        pass
-    return "", ""
+        raw = {}
+
+    out["make"] = _clean_meta_text(raw.get("make")) or default_make
+    out["model"] = _clean_meta_text(raw.get("model")) or default_model
+    iso = _first_num(raw.get("iso"))
+    if iso is not None and 0 < iso < 65535:
+        out["iso"] = int(round(iso))
+    shutter = _first_num(raw.get("exposure_time"))
+    if not shutter or shutter <= 0:
+        apex = _first_num(raw.get("shutter_apex"))
+        if apex is not None and abs(apex) < 64:
+            shutter = 2.0 ** (-apex)
+    if shutter and shutter > 0:
+        out["shutter_s"] = round(shutter, 8)
+    aperture = _first_num(raw.get("fnumber"))
+    if not aperture or aperture <= 0:
+        apex = _first_num(raw.get("aperture_apex"))
+        if apex is not None and 0 <= apex < 64:
+            aperture = 2.0 ** (apex / 2.0)
+    if aperture and aperture > 0:
+        out["aperture"] = round(aperture, 2)
+    focal = _first_num(raw.get("focal_mm"))
+    if focal and focal > 0:
+        out["focal_mm"] = round(focal, 2)
+    lens = _clean_meta_text(raw.get("lens"))
+    if lens and lens.strip("- ") and lens.lower() not in ("n/a", "unknown"):
+        out["lens"] = lens
+    out["taken_at"] = _normalize_taken_at(raw.get("taken") or raw.get("datetime"))
+    orient = _first_num(raw.get("orientation"))
+    if orient is not None and 1 <= orient <= 8:
+        out["orientation"] = int(orient)
+    return out
+
+
+def camera_info(path):
+    """Backward-compatible (make, model) wrapper around raw_metadata()."""
+    meta = raw_metadata(path)
+    return meta.get("make") or "", meta.get("model") or ""
 
 
 def _find_cot(path):
@@ -870,7 +1049,16 @@ def render(path, max_side=1200, quality=82, rotate=0):
         im = im.rotate(-int(rotate), expand=True)
     im.thumbnail((max_side, max_side), Image.LANCZOS)
     out = io.BytesIO()
-    im.save(out, "JPEG", quality=quality, optimize=True, progressive=True)
+    save_args = {"quality": quality, "optimize": True, "progressive": True,
+                 "subsampling": 0}  # 4:4:4: avoid a second chroma-loss pass on resize/re-encode
+    # Keep the embedded preview's RGB ICC (e.g. Adobe RGB / Display P3)
+    # byte-for-byte on the resized/re-encoded JPEG. Dropping it would make a
+    # browser read those pixels as sRGB and visibly shift saturation/colors.
+    # Inputs without an ICC profile stay untagged and are treated as sRGB.
+    icc = getattr(im, "info", {}).get("icc_profile")
+    if icc:
+        save_args["icc_profile"] = icc
+    im.save(out, "JPEG", **save_args)
     return out.getvalue()
 
 

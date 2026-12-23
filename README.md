@@ -129,17 +129,26 @@ xcode-select --install        # 只需一次
 - 递归扫描子目录（默认 6 层），Catalog 的 `Originals/年/月/日/批次/` 也能读到
 - **自动忽略隐藏文件**：macOS 在移动硬盘上生成的 AppleDouble 资源文件 `._xxxxx.ARW` / `._xxxxx.JPG`、
   `.DS_Store`、`__MACOSX` 等不会出现在列表里（提示：这些是 macOS 的资源分叉文件，不是照片）
-- **已验证的 RAW**（v2.4.4，用 206 个真实样本 / 11 个品牌 / 201 个型号 / 约 7.17GB 实测）：
+- **已验证的 RAW**（v2.4.4–v2.4.6，用 206 个真实样本 / 11 个品牌 / 201 个型号 / 约 7.17GB 实测）：
   Sony ARW、Canon CR2/CR3、Nikon NEF、Fujifilm RAF、Panasonic RW2、Olympus/OM System ORF/ORI、DNG、
   Leica、Hasselblad 3FR/FFF、Samsung SRW、Sigma X3F；`.ORI` 也加入默认 RAW 扫描
   - **CR3 HEVC/HDR 预览**：部分新机（如 EOS R8、EOS R5 Mark II 的某些 RAW）的 `PRVW` 不是 JPEG 而是
     `hvcC + IMGD` HEVC；v2.4.4 用 pillow-heif 解码并裁回可见的 1620×1080（此前无预览）
   - TIFF/DNG 预览优先读 `JPEGInterchangeFormat`/JPEG strip 元数据；修复了大型 JPEG 头里出现 `FF D9`
     导致 Leica SL 只取 720×480 缩略图的问题（现取到 6000×4000 内嵌 JPEG）
-  - `GET /api/state` 的每项新增 `make` / `model`（从 TIFF/CR3 CMT1/RAF 头读取，实测 204/206 有型号；
-    X3F 仅识别 `SIGMA`，型号未解析）
-  - 详细报告与逐文件覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
-  - 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、元数据，失败返回非零）
+  - `GET /api/state` 的每项含 `make` / `model`（204/206 有型号；X3F 仅识别 `SIGMA`，型号未解析），以及
+    **v2.4.6 新增拍摄参数**：`iso`（ISO 整数）、`shutter_s`（快门秒，浮点）、`aperture`（光圈 F 值）、
+    `focal_mm`（焦距 mm）、`lens`（镜头型号）、`taken_at`（相机本地时间 ISO 格式、无时区）、
+    `orientation`（1–8；X3F 无方向信息为 `null`，预览按 1 处理）；未知/占位值统一 `null`
+    - 实测 206：`make` 206、`model` 204、`iso` 179、`shutter_s` 204、`aperture` 198、`focal_mm` 198、
+      `lens` 169、`taken_at` 204、`orientation` 204；字段来源和缺失边界见专项报告
+  - **颜色（v2.4.6）**：内嵌预览带 RGB ICC（sRGB / Adobe RGB / Display P3 等）时，缩略图和大图**原样保留 ICC**；
+    无 ICC（当前 206 个真实样本全部无 ICC、全部 RGB）按 sRGB 处理，输出不带 ICC。重编码改用 **4:4:4（subsampling=0）**
+    避免二次色度损失；实测全量均值 ΔE76 从缩略图 2.83→**2.11**、大图 1.49→**1.07**，体积平均 +25.2% / +21.4%。
+    `RENDER_REV = 10` 自动让旧缓存失效。HDR HEVC 预览由 pillow-heif 转 8bit RGB，输出按 sRGB、无 ICC
+    - 颜色/EXIF 专项报告：`docs/color-exif-2026-12-23.md`；206 行新覆盖表：`docs/raw-metadata-2026-12-23.csv`
+  - 详细 RAW 兼容性报告与覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
+  - 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、ICC、元数据，失败返回非零）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
 - **触屏手势**：全屏里**左滑下一张、右滑上一张**；放大后用单指拖动平移，双指捏合缩放
 - **滑动动画**：手指拖动时图片跟手位移，松手后滑出、下一张从侧边滑入（按钮、方向键同样有滑动动画）
