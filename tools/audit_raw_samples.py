@@ -40,6 +40,8 @@ FIELDS = [
     "status", "preview_method", "jpeg_size", "direct_format", "direct_size",
     "thumb_size", "full_size", "thumb_bytes", "full_bytes", "orientation",
     "raw_orientation", "exif_orientation", "thumb_stddev", "notes", "error",
+    "iso", "shutter_s", "aperture", "focal_mm", "lens", "taken_at",
+    "meta_orientation", "source_icc_bytes", "thumb_icc_bytes", "full_icc_bytes",
 ]
 
 
@@ -71,8 +73,12 @@ def audit_one(root, rel, manifest_row):
     rec["extension"] = os.path.splitext(rel)[1].lower()
     rec["bytes"] = os.path.getsize(p) if os.path.isfile(p) else 0
     try:
-        mk, md = preview.camera_info(p)
-        rec["detected_make"], rec["detected_model"] = mk, md
+        meta = preview.raw_metadata(p)
+        rec["detected_make"] = meta.get("make") or ""
+        rec["detected_model"] = meta.get("model") or ""
+        for key in ("iso", "shutter_s", "aperture", "focal_mm", "lens",
+                    "taken_at", "orientation"):
+            rec["meta_orientation" if key == "orientation" else key] = meta.get(key)
         rec["raw_orientation"] = preview.raw_orientation(p)
         rec["orientation"] = preview.orientation_for(p)
 
@@ -83,12 +89,14 @@ def audit_one(root, rel, manifest_row):
                 im.load()
                 rec["jpeg_size"] = "%dx%d" % im.size
                 rec["exif_orientation"] = im.getexif().get(274) or ""
+                rec["source_icc_bytes"] = len(im.info.get("icc_profile") or b"")
         else:
             rec["preview_method"] = "pillow_direct_fallback"
             with Image.open(p) as im:
                 im.load()
                 rec["direct_format"] = im.format or ""
                 rec["direct_size"] = "%dx%d" % im.size
+                rec["source_icc_bytes"] = len(im.info.get("icc_profile") or b"")
 
         for kind, limit in (("thumb", 360), ("full", 2560)):
             t0 = time.perf_counter()
@@ -98,6 +106,7 @@ def audit_one(root, rel, manifest_row):
                 im.load()
                 rec[kind + "_size"] = "%dx%d" % im.size
                 rec[kind + "_bytes"] = len(data)
+                rec[kind + "_icc_bytes"] = len(im.info.get("icc_profile") or b"")
                 if kind == "thumb":
                     rec["thumb_stddev"] = round(ImageStat.Stat(im.convert("L")).stddev[0], 1)
             rec["notes"] = ("; ".join(x for x in [rec["notes"], "%s %.1fms" % (kind, elapsed)] if x))
