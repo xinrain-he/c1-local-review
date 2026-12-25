@@ -41,6 +41,7 @@ header#bar {
 }
 header .left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 header .left strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header .left .muted { white-space: nowrap; flex: none; }
 header .right { display: flex; gap: 6px; flex: none; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #556; flex: none; }
@@ -54,6 +55,11 @@ header .right { display: flex; gap: 6px; flex: none; }
 }
 .chip.on { border-color: var(--accent); color: var(--accent); }
 .chip:active { transform: scale(.97); }
+.chip.srv {
+  background: rgba(18,52,92,.92); border-color: var(--accent); color: #b9dcff;
+  font-weight: 600; box-shadow: 0 0 0 1px rgba(77,163,255,.22), 0 0 12px rgba(77,163,255,.18);
+}
+.chip.srv::before { content: "⇄"; margin-right: 3px; font-size: 11px; font-weight: 700; }
 
 nav#filters {
   display: flex; gap: 6px; padding: 8px 14px; overflow-x: auto; scrollbar-width: none;
