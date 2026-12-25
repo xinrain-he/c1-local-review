@@ -926,6 +926,14 @@
   btnRgb.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('rgb'); });
   btnHeat.addEventListener('click', (e) => { e.stopPropagation(); toggleHeat(); });
   btnClip.addEventListener('click', (e) => { e.stopPropagation(); toggleHighlight(); });
+  const serverBtn = $('#server');
+  if (serverBtn && window.C1Host && typeof window.C1Host.openSetup === 'function') {
+    serverBtn.classList.remove('hidden');
+    serverBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.C1Host.openSetup();
+    });
+  }
 
   $('#sort').addEventListener('click', () => {
     state.sort = state.sort === 'name' ? 'date' : 'name';

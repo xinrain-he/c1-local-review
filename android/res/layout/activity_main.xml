@@ -106,18 +106,4 @@
             android:dividerHeight="1dp"
             android:listSelector="#1b2a3d" />
     </LinearLayout>
-
-    <Button
-        android:id="@+id/gear"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:layout_margin="12dp"
-        android:minWidth="0dp"
-        android:paddingLeft="14dp"
-        android:paddingRight="14dp"
-        android:text="⚙"
-        android:textSize="18sp"
-        android:alpha="0.55"
-        android:visibility="gone" />
 </FrameLayout>

@@ -70,7 +70,6 @@ public class MainActivity extends Activity {
     private ListView list;
     private View setup;
     private WebView web;
-    private Button gear;
     private Button scanBtn;
     private boolean scanning;
     private String serverBaseUrl;
@@ -114,7 +113,6 @@ public class MainActivity extends Activity {
         status = findViewById(R.id.status);
         list = findViewById(R.id.list);
         web = findViewById(R.id.web);
-        gear = findViewById(R.id.gear);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -151,6 +149,10 @@ public class MainActivity extends Activity {
                     if (serverBaseUrl != null) loadBundledUi(serverBaseUrl);
                 });
             }
+            @JavascriptInterface
+            public void openSetup() {
+                ui.post(MainActivity.this::showSetup);
+            }
         }, "C1Host");
 
         adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<String>());
@@ -166,7 +168,6 @@ public class MainActivity extends Activity {
         scanBtn = findViewById(R.id.scan);
         findViewById(R.id.connect).setOnClickListener(v -> connect());
         scanBtn.setOnClickListener(v -> scan());
-        gear.setOnClickListener(v -> showSetup());
 
         SharedPreferences p = prefs();
         ipEdit.setText(p.getString("ip", ""));
@@ -194,7 +195,6 @@ public class MainActivity extends Activity {
     }
 
     private void showSetup() {
-        gear.setVisibility(View.GONE);
         web.setVisibility(View.GONE);
         setup.setVisibility(View.VISIBLE);
         setStatus("修改地址后点「连接」");
@@ -217,7 +217,6 @@ public class MainActivity extends Activity {
         saveAddress(ip, port);
         String url = "http://" + ip + ":" + port + "/";
         setup.setVisibility(View.GONE);
-        gear.setVisibility(View.VISIBLE);
         web.setVisibility(View.VISIBLE);
         loadBundledUi(url);
     }
