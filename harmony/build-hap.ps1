@@ -53,29 +53,45 @@ $appText = [regex]::Replace($appText, '"versionName"\s*:\s*"[^"]+"', '"versionNa
 $appText = [regex]::Replace($appText, '"versionCode"\s*:\s*\d+', '"versionCode": ' + $versionCode)
 [System.IO.File]::WriteAllText($appFile, $appText, $utf8NoBom)
 
-$signatureSuffix = ''
-if ($Signed) {
-    $signedProfile = Join-Path $PSScriptRoot 'signing\build-profile.signed.json5'
-    if (-not (Test-Path $signedProfile)) { throw "signed build config missing: $signedProfile" }
-    Copy-Item $signedProfile (Join-Path $stage 'build-profile.json5') -Force
-    $signatureSuffix = '-signed'
-}
+$buildMode = if ($Signed) { 'release' } else { 'debug' }
 
 Write-Host "building HarmonyOS client v$version ..."
 Push-Location $stage
 try {
-    & $hvigor assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+    & $hvigor assembleHap --mode module -p product=default -p buildMode=$buildMode --no-daemon
     if ($LASTEXITCODE -ne 0) { throw 'hvigor assembleHap failed' }
 } finally { Pop-Location }
 
-$builtName = if ($Signed) { 'entry-default-signed.hap' } else { 'entry-default-unsigned.hap' }
-$built = Join-Path $stage ('entry\build\default\outputs\default\' + $builtName)
+$built = Join-Path $stage 'entry\build\default\outputs\default\entry-default-unsigned.hap'
 if (-not (Test-Path $built)) { throw "HAP output missing: $built" }
 $outDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$target = Join-Path $outDir "CLReview-Harmony-v$version$signatureSuffix-unsigned.hap"
-if ($Signed) { $target = Join-Path $outDir "CLReview-Harmony-v$version-signed.hap" }
-Copy-Item $built $target -Force
+if ($Signed) {
+    # Sign the built HAP with the release certificate/Profile via hap-sign-tool.
+    # (hvigor signingConfigs require DevEco-encrypted passwords; direct SDK
+    # signing also works in batch builds with the local key password file.)
+    $signDir = Join-Path $PSScriptRoot 'signing\release'
+    $cert = Join-Path $signDir 'CLReview-release.cer'
+    $profile = Join-Path $signDir 'CLReview-release.p7b'
+    $store = Join-Path $signDir 'CLReview-release.p12'
+    $pwFile = Join-Path $signDir 'password.txt'
+    foreach ($f in @($cert, $profile, $store, $pwFile)) {
+        if (-not (Test-Path $f)) { throw "release signing material missing: $f" }
+    }
+    $pw = (Get-Content $pwFile -Raw).Trim()
+    $java = Join-Path $env:JAVA_HOME 'bin\java.exe'
+    $tool = Join-Path $env:DEVECO_SDK_HOME 'default\openharmony\toolchains\lib\hap-sign-tool.jar'
+    $target = Join-Path $outDir "CLReview-Harmony-v$version-signed.hap"
+    $signArgs = @('-jar', $tool, 'sign-app', '-mode', 'localSign', '-keyAlias', 'clreview-release',
+        '-keyPwd', $pw, '-appCertFile', $cert, '-profileFile', $profile, '-inFile', $built,
+        '-signAlg', 'SHA256withECDSA', '-keystoreFile', $store, '-keystorePwd', $pw,
+        '-outFile', $target, '-compatibleVersion', '26', '-signCode', '1', '-permSign', '1')
+    & $java @signArgs 2>&1 | Select-Object -Last 4
+    if ($LASTEXITCODE -ne 0) { throw 'hap-sign-tool sign-app (HAP) failed' }
+} else {
+    $target = Join-Path $outDir "CLReview-Harmony-v$version-unsigned.hap"
+    Copy-Item $built $target -Force
+}
 Write-Host ("built: {0} ({1:N0} bytes)" -f $target, (Get-Item $target).Length)
 
 if (-not $KeepStage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }
