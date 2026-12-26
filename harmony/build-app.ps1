@@ -1,10 +1,12 @@
 param(
-    [switch]$KeepStage
+    [switch]$KeepStage,
+    [switch]$Signed
 )
 
 # Build the HarmonyOS application package (.app / App Pack) for AGC upload.
-# SDK 26.0.0+ uses Release App Pack and AppGallery Connect cloud-managed
-# certificate/Profile re-signing; this produces the unsigned Release .app.
+# hvigor builds the unsigned Release container; -Signed signs the .app container
+# with the release certificate/profile/key via hap-sign-tool (-inForm zip).
+# AGC validates the container signature (unsigned .app is rejected as 991).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $versionMatch = Select-String -Path (Join-Path $root 'version.py') -Pattern '__version__\s*=\s*"([^"]+)"'
@@ -55,15 +57,33 @@ try {
 
 $outDir = Join-Path $stage 'build\outputs\default'
 $built = Get-ChildItem $outDir -File -Filter '*-unsigned.app' -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $built) {
-    # A signed .app is still a valid App Pack; use it only if unsigned is absent.
-    $built = Get-ChildItem $outDir -File -Filter '*.app' -ErrorAction SilentlyContinue | Select-Object -First 1
-}
-if (-not $built) { throw "APP output missing under $outDir" }
+if (-not $built) { throw "unsigned APP output missing under $outDir" }
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$target = Join-Path $dist "CLReview-Harmony-v$version-release-unsigned.app"
-Copy-Item $built.FullName $target -Force
-Write-Host ("built: {0} ({1:N0} bytes)" -f $target, (Get-Item $target).Length)
+$unsignedTarget = Join-Path $dist "CLReview-Harmony-v$version-release-unsigned.app"
+Copy-Item $built.FullName $unsignedTarget -Force
+Write-Host ("built: {0} ({1:N0} bytes)" -f $unsignedTarget, (Get-Item $unsignedTarget).Length)
+
+if ($Signed) {
+    $signDir = Join-Path $PSScriptRoot 'signing\release'
+    $cert = Join-Path $signDir 'CLReview-release.cer'
+    $profile = Join-Path $signDir 'CLReview-release.p7b'
+    $store = Join-Path $signDir 'CLReview-release.p12'
+    $pwFile = Join-Path $signDir 'password.txt'
+    foreach ($f in @($cert, $profile, $store, $pwFile)) {
+        if (-not (Test-Path $f)) { throw "release signing material missing: $f" }
+    }
+    $pw = (Get-Content $pwFile -Raw).Trim()
+    $java = Join-Path $env:JAVA_HOME 'bin\java.exe'
+    $tool = Join-Path $env:DEVECO_SDK_HOME 'default\openharmony\toolchains\lib\hap-sign-tool.jar'
+    $signedTarget = Join-Path $dist "CLReview-Harmony-v$version-release-signed.app"
+    $signArgs = @('-jar', $tool, 'sign-app', '-mode', 'localSign', '-keyAlias', 'clreview-release',
+        '-keyPwd', $pw, '-appCertFile', $cert, '-profileFile', $profile,
+        '-inFile', $unsignedTarget, '-inForm', 'zip', '-signAlg', 'SHA256withECDSA',
+        '-keystoreFile', $store, '-keystorePwd', $pw, '-outFile', $signedTarget)
+    & $java @signArgs 2>&1 | Select-Object -Last 4
+    if ($LASTEXITCODE -ne 0) { throw 'hap-sign-tool sign-app (container) failed' }
+    Write-Host ("built signed container: {0} ({1:N0} bytes)" -f $signedTarget, (Get-Item $signedTarget).Length)
+}
 
 if (-not $KeepStage) { Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue }

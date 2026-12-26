@@ -17,14 +17,22 @@ if (-not $HarmonyOnly) {
     if ($LASTEXITCODE -ne 0) { throw 'Android Pro build failed' }
 }
 if (-not $AndroidOnly) {
+    $rel = "$PSScriptRoot\harmony\signing\release"
+    $hasReleaseSigning = (Test-Path "$rel\CLReview-release.cer") -and
+        (Test-Path "$rel\CLReview-release.p7b") -and
+        (Test-Path "$rel\CLReview-release.p12") -and (Test-Path "$rel\password.txt")
     & "$PSScriptRoot\harmony\build-hap.ps1"
     if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS build failed' }
-    if (Test-Path "$PSScriptRoot\harmony\signing\build-profile.signed.json5") {
+    if ($hasReleaseSigning) {
         & "$PSScriptRoot\harmony\build-hap.ps1" -Signed
         if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS signed build failed' }
     }
     & "$PSScriptRoot\harmony\build-app.ps1"
     if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS .app build failed' }
+    if ($hasReleaseSigning) {
+        & "$PSScriptRoot\harmony\build-app.ps1" -Signed
+        if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS signed .app build failed' }
+    }
 }
 
 Get-ChildItem "$PSScriptRoot\dist" | Where-Object {
