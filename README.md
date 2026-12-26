@@ -189,7 +189,7 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
 - **界面/交互更新只需升级 APK**，服务端不用跟着重编（v2.2.0 / v2.3.0 / v2.3.1 均可配合使用）
 - 即使旧服务端的首页/JS/CSS 是旧版本（甚至缺失）也不会影响 APK 显示新功能
 - 服务端升级只影响数据能力（解码、切图、扫描、端口），已发布 APK 不受影响
-- 改界面流程：更新 `static/` → 运行 `android\build-apk.ps1`（自动同步进 APK）→ 安装新 APK
+- 改界面流程：更新 `static/` → 运行 `build-clients.ps1`（Android 普通/Pro + 鸿蒙普通版一起重建）→ 安装新客户端
 - 浏览器 / iPad PWA 仍读取服务端页面，界面更新仍需升级服务端
 - v1.5.0（CL Review）起，横屏 / 宽屏时底部工具栏变成 44px 高的独立底栏，
   图片区域自动让出底栏高度，按键不再压在照片上
@@ -211,6 +211,19 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
 - v1.3.0 起按系统状态栏 / 导航栏真实安全区留白（全面屏顶部不再压状态栏，底部按键不会再被导航条挡住）；
   查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随 / 旋转），
   暗色半透明底在亮画面上也清晰可辨
+
+## 鸿蒙客户端（ArkUI + ArkWeb，v2.4.9）
+
+独立工程在 [`harmony/`](harmony/)，`bundleName` 为 **`com.CLReview.hmos`**，复用同一份 `static/` 界面（构建时打进 rawfile）。
+
+- **普通版** `dist/CLReview-Harmony-v2.4.9-unsigned.hap`（CL Review）：只读，图片不可下载/保存
+- 按用户决定，鸿蒙不做 Pro 版（Android Pro 版保留，见上文）
+- 原生 ArkUI 连接页填写 IP/端口；连接后 ArkWeb 用 `loadData` + 服务端 origin 加载内联的打包界面，不依赖服务端静态页面版本
+- `network_config.json` 放行 ArkWeb / Network Kit 明文 HTTP；ArkWeb 禁止长按菜单、不缓存图片；共享 `static` 的禁保存逻辑同样生效
+- 当前为 **unsigned HAP**（没有开发者签名配置，不能直接装真机）；用 DevEco Studio 26.0.1 / API 26 为 `com.CLReview.hmos` 配置签名即可，详见 [harmony/README.md](harmony/README.md)
+- 当前尚未接真机测试；连接页仅手动 IP/端口，还没有 Android 版的局域网自动扫描
+
+**以后每次生成客户端**：运行 `powershell -ExecutionPolicy Bypass -File .\build-clients.ps1`，会同时构建 Android 普通版、Android Pro、鸿蒙普通版。只重建鸿蒙可用 `.\harmony\build-hap.ps1`；只重建 Android 可用 `.\android\build-apk.ps1`（加 `-Pro` 为高规格版）。版本号统一读 `version.py`。
 
 ## 为什么不做成 Capture One 插件
 
@@ -353,4 +366,3 @@ cd c1-local-review\tools
 - **示例照片例外**：`samples/` 目录中的 JPG/ARW 示例文件仅用于功能测试与演示，**不随 MIT 许可证授权**，版权归原拍摄者所有。
 - **第三方组件**：Pillow、pillow-jxl-plugin、pillow-heif（含 libheif/libde265 等）、PyInstaller 等依赖遵循各自许可证；再分发打包产物时请保留它们的许可声明。
 - **名称与图标**：CL Review 的名称、图标不随代码许可证授予商标或品牌使用权；本项目为独立工具，与 Capture One 官方无关。
-
