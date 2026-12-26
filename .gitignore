@@ -16,5 +16,6 @@ harmony/.stage-*/
 harmony/entry/build/
 harmony/local.properties
 harmony/entry/src/main/resources/rawfile/www/
+harmony/signing/
 *.log
 shot-*.png

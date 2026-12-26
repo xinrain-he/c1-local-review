@@ -19,6 +19,10 @@ if (-not $HarmonyOnly) {
 if (-not $AndroidOnly) {
     & "$PSScriptRoot\harmony\build-hap.ps1"
     if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS build failed' }
+    if (Test-Path "$PSScriptRoot\harmony\signing\build-profile.signed.json5") {
+        & "$PSScriptRoot\harmony\build-hap.ps1" -Signed
+        if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS signed build failed' }
+    }
 }
 
 Get-ChildItem "$PSScriptRoot\dist" | Where-Object {
