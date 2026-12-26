@@ -1,5 +1,6 @@
 param(
-    [switch]$KeepStage
+    [switch]$KeepStage,
+    [switch]$Signed
 )
 
 # Build the HarmonyOS CL Review client (standard, view-only edition).
@@ -52,6 +53,14 @@ $appText = [regex]::Replace($appText, '"versionName"\s*:\s*"[^"]+"', '"versionNa
 $appText = [regex]::Replace($appText, '"versionCode"\s*:\s*\d+', '"versionCode": ' + $versionCode)
 [System.IO.File]::WriteAllText($appFile, $appText, $utf8NoBom)
 
+$signatureSuffix = ''
+if ($Signed) {
+    $signedProfile = Join-Path $PSScriptRoot 'signing\build-profile.signed.json5'
+    if (-not (Test-Path $signedProfile)) { throw "signed build config missing: $signedProfile" }
+    Copy-Item $signedProfile (Join-Path $stage 'build-profile.json5') -Force
+    $signatureSuffix = '-signed'
+}
+
 Write-Host "building HarmonyOS client v$version ..."
 Push-Location $stage
 try {
@@ -59,11 +68,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'hvigor assembleHap failed' }
 } finally { Pop-Location }
 
-$built = Join-Path $stage 'entry\build\default\outputs\default\entry-default-unsigned.hap'
+$builtName = if ($Signed) { 'entry-default-signed.hap' } else { 'entry-default-unsigned.hap' }
+$built = Join-Path $stage ('entry\build\default\outputs\default\' + $builtName)
 if (-not (Test-Path $built)) { throw "HAP output missing: $built" }
 $outDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-$target = Join-Path $outDir "CLReview-Harmony-v$version-unsigned.hap"
+$target = Join-Path $outDir "CLReview-Harmony-v$version$signatureSuffix-unsigned.hap"
+if ($Signed) { $target = Join-Path $outDir "CLReview-Harmony-v$version-signed.hap" }
 Copy-Item $built $target -Force
 Write-Host ("built: {0} ({1:N0} bytes)" -f $target, (Get-Item $target).Length)
 

@@ -31,6 +31,30 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\harmony\build-hap.ps1
 - 用 DevEco Studio 打开 `harmony/`，在 Project Structure → Signing Configs 用华为开发者账号为 `com.CLReview.hmos` 配置签名，再构建/安装；
 - 或提供该 bundle 的 developer certificate + profile 后在 `build-profile.json5` 配 `signingConfigs`。
 
+## 图标与 AGC 素材
+
+- 运行时分层图标：`AppScope/resources/base/media/`（并同步 `entry/.../media/`）
+  - `background.png`：1024×1024 纯色不透明背景
+  - `foreground.png`：1024×1024 透明背景相机图形
+  - `startIcon.png`：1024×1024 合成图标
+  - 未自行裁圆角或加内边距，系统按 HarmonyOS 分层图标规范遮罩
+- `agc-assets/` 给 AGC 上传：
+  - `CLReview-AppIcon-1024.png`（推荐）
+  - `CLReview-AppIcon-216.png`
+  - `CLReview-AppIcon-512.png`
+  - `CLReview-LayeredForeground-1024.png` / `CLReview-LayeredBackground-1024.png`
+- `icon-preview.png`：图标多尺寸与圆角遮罩预览（仅供参考，不上传 AGC）
+
+## 签名（2026-12-26）
+
+- 已用 DevEco 自动签名为 `com.CLReview.hmos` 生成 **debug 证书 / profile / keystore**，并验证 signed HAP（`hap-sign-tool verify-app success`）。
+- 材料在本地 `signing/`（**已 gitignore**，不入公开仓库，也不提交 GitHub）：
+  - `CLReview-debug.cer/.p7b/.p12`
+  - `build-profile.signed.json5`（供 `harmony\build-hap.ps1 -Signed` 使用）
+  - `release/CLReview-release.p12/.csr/password.txt`：发布证书申请密钥与 CSR
+- 调试 Profile 类型是 `debug`，**绑定了一个设备的 UDID**；只用于该调试设备。AGC 发布/邀请测试必须用账号在 AGC 控制台为 `com.CLReview.hmos` 申请**发布证书 + 发布 Profile**；CSR 已备好，步骤见 `signing/README.md`。
+- 带 `-Signed` 才产出 `dist/CLReview-Harmony-v<版本>-signed.hap`；默认构建仍为 unsigned（没有签名的机器可构建）。
+
 ## 当前未验证 / 边界
 
 - 没有连接实体 HarmonyOS 设备 / 模拟器；只做了 hvigor 编译、HAP 结构、包名、版本、标签和 rawfile 一致性验证；ArkWeb 加载、桥接尚未真机点按。
