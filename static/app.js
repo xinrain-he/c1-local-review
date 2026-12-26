@@ -162,6 +162,7 @@
     img.loading = 'lazy';
     img.decoding = 'async';
     img.alt = it.name;
+    img.draggable = false;
     const markLoaded = () => img.classList.add('loaded');
     img.addEventListener('load', markLoaded);
     img.addEventListener('error', () => { img.style.opacity = .15; });
@@ -934,6 +935,18 @@
       window.C1Host.openSetup();
     });
   }
+  // Raw original download is deliberately only in the high-spec APK.
+  const rawDlBtn = $('#rawdl');
+  if (rawDlBtn && window.C1Host && typeof window.C1Host.isPro === 'function'
+      && window.C1Host.isPro() && typeof window.C1Host.downloadRaw === 'function') {
+    rawDlBtn.classList.remove('hidden');
+    rawDlBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!state.viewerId) return;
+      const it = state.items.get(state.viewerId);
+      if (it) window.C1Host.downloadRaw(it.id, it.name);
+    });
+  }
 
   $('#sort').addEventListener('click', () => {
     state.sort = state.sort === 'name' ? 'date' : 'name';
@@ -950,7 +963,22 @@
   $('#follow').addEventListener('click', toggleFollow);
   vfollow.addEventListener('click', (e) => { e.stopPropagation(); toggleFollow(); });
 
+  // View-only UI: suppress long-press/right-click image menus, image dragging
+  // and page-save shortcuts. (Network-level copy protection is not possible.)
+  const blockImageAction = (e) => { e.preventDefault(); };
+  document.addEventListener('contextmenu', blockImageAction);
+  document.addEventListener('dragstart', blockImageAction);
+  document.addEventListener('selectstart', (e) => {
+    if (e.target && e.target.closest && e.target.closest('#grid, #viewer, #stage')) {
+      e.preventDefault();
+    }
+  });
+
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Escape') return closeViewer();
     if (e.key === 'ArrowLeft') return step(-1);
     if (e.key === 'ArrowRight') return step(1);

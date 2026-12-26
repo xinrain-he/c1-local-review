@@ -1,11 +1,16 @@
 package com.c1review;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
@@ -73,6 +78,9 @@ public class MainActivity extends Activity {
     private Button scanBtn;
     private boolean scanning;
     private String serverBaseUrl;
+    private static final int REQ_RAW_STORAGE = 9001;
+    private String pendingRawId;
+    private String pendingRawName;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private ArrayAdapter<String> adapter;
@@ -119,6 +127,10 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setSaveFormData(false);
+        // View-only client: don't persist rendered photos in WebView cache.
+        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         web.setBackgroundColor(Color.parseColor("#0d0f12"));
@@ -139,6 +151,13 @@ public class MainActivity extends Activity {
                         "连不上服务器，检查 IP、端口和电脑防火墙", Toast.LENGTH_LONG).show();
             }
         });
+        web.setLongClickable(false);
+        web.setOnLongClickListener(v -> true);
+        web.setOnCreateContextMenuListener((view, menu, menuInfo) -> {});
+        web.setHapticFeedbackEnabled(false);
+        web.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
+                Toast.makeText(MainActivity.this, "图片已保护，不能下载",
+                        Toast.LENGTH_SHORT).show());
         // The bundled page's "刷新" button calls back into Java to rebuild
         // the local UI instead of navigating to the server's (possibly old)
         // index.html.
@@ -152,6 +171,15 @@ public class MainActivity extends Activity {
             @JavascriptInterface
             public void openSetup() {
                 ui.post(MainActivity.this::showSetup);
+            }
+            @JavascriptInterface
+            public boolean isPro() {
+                return Edition.PRO;
+            }
+            @JavascriptInterface
+            public void downloadRaw(String id, String name) {
+                if (!Edition.PRO) return;
+                ui.post(() -> startRawDownload(id, name));
             }
         }, "C1Host");
 
@@ -195,6 +223,7 @@ public class MainActivity extends Activity {
     }
 
     private void showSetup() {
+        try { web.clearCache(true); } catch (Exception ignored) {}
         web.setVisibility(View.GONE);
         setup.setVisibility(View.VISIBLE);
         setStatus("修改地址后点「连接」");
@@ -218,7 +247,62 @@ public class MainActivity extends Activity {
         String url = "http://" + ip + ":" + port + "/";
         setup.setVisibility(View.GONE);
         web.setVisibility(View.VISIBLE);
+        try { web.clearCache(true); } catch (Exception ignored) {}
         loadBundledUi(url);
+    }
+
+    /** High-spec edition only: download the original RAW through /raw/<id>. */
+    private void startRawDownload(String id, String name) {
+        if (!Edition.PRO || serverBaseUrl == null || id == null || !id.matches("[0-9a-fA-F]+")) return;
+        String safe = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_").trim();
+        if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "raw-" + id;
+        if (Build.VERSION.SDK_INT < 29
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED) {
+            pendingRawId = id;
+            pendingRawName = safe;
+            requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQ_RAW_STORAGE);
+            return;
+        }
+        enqueueRawDownload(id, safe);
+    }
+
+    private void enqueueRawDownload(String id, String safeName) {
+        try {
+            String base = serverBaseUrl.endsWith("/") ? serverBaseUrl : serverBaseUrl + "/";
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(base + "raw/" + id));
+            req.addRequestHeader("X-CLReview-Pro", "raw-v1");
+            req.setTitle(safeName);
+            req.setDescription("CL Review Pro：下载原始 RAW 文件");
+            req.setMimeType("application/octet-stream");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setAllowedOverMetered(true);
+            req.setAllowedOverRoaming(false);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "CLReview/" + safeName);
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (dm == null) throw new IllegalStateException("DownloadManager unavailable");
+            dm.enqueue(req);
+            Toast.makeText(this, "开始下载 RAW：" + safeName, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "下载 RAW 失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_RAW_STORAGE) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                && pendingRawId != null) {
+            String id = pendingRawId, name = pendingRawName;
+            pendingRawId = null;
+            pendingRawName = null;
+            enqueueRawDownload(id, name);
+        } else {
+            pendingRawId = null;
+            pendingRawName = null;
+            Toast.makeText(this, "需要存储权限才能保存 RAW 到 Downloads", Toast.LENGTH_LONG).show();
+        }
     }
 
     /**
@@ -531,7 +615,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (web != null) web.destroy();
+        if (web != null) {
+            try { web.clearCache(true); } catch (Exception ignored) {}
+            try { web.clearHistory(); } catch (Exception ignored) {}
+            web.destroy();
+        }
         super.onDestroy();
     }
 }
