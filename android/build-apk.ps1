@@ -1,5 +1,6 @@
 param(
-    [string]$Version = ""
+    [string]$Version = "",
+    [switch]$Pro
 )
 
 # Build the Android WebView client into a sideloadable APK.
@@ -33,7 +34,17 @@ if (-not $Version) {
     $Version = (Select-String -Path (Join-Path $root "android\AndroidManifest.xml") `
         -Pattern 'android:versionName="([^"]+)"').Matches[0].Groups[1].Value
 }
-$apkName = "CLReview-v$Version.apk"
+$apkName = if ($Pro) { "CLReview-v$Version-Pro.apk" } else { "CLReview-v$Version.apk" }
+$resDir = "res"
+if ($Pro) {
+    # Launcher label differs; same package/signature so either edition can
+    # replace the other on a device (the Pro build is the high-spec edition).
+    $resDir = Join-Path $work "res-pro"
+    Copy-Item (Join-Path $root "android\res") $resDir -Recurse -Force
+    $stringsFile = Join-Path $resDir "values\strings.xml"
+    $proStrings = (Get-Content $stringsFile -Raw -Encoding UTF8).Replace(">CL Review<", ">CL Review Pro<")
+    [System.IO.File]::WriteAllText($stringsFile, $proStrings, (New-Object System.Text.UTF8Encoding($false)))
+}
 
 # Bundle the current web UI in the APK. MainActivity serves these files
 # instead of the server's /, /app.js and /style.css, so client features are
@@ -46,7 +57,7 @@ Copy-Item (Join-Path $root "static\*") $assets -Recurse -Force
 Push-Location (Join-Path $root "android")
 try {
     Write-Host "1/6 aapt2 compile"
-    & $aapt2 compile --dir res -o "$work\res.zip"
+    & $aapt2 compile --dir $resDir -o "$work\res.zip"
     if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
     Write-Host "2/6 aapt2 link"
@@ -58,6 +69,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
     Write-Host "3/6 javac"
+    New-Item -ItemType Directory -Force -Path "$work\gen\com\c1review" | Out-Null
+    $proLiteral = if ($Pro) { "true" } else { "false" }
+    # ASCII avoids PowerShell 5's UTF-8 BOM breaking javac.
+    Set-Content "$work\gen\com\c1review\Edition.java" -Encoding ASCII -Value @"
+package com.c1review;
+final class Edition {
+    static final boolean PRO = $proLiteral;
+}
+"@
     $sources = @()
     $sources += Get-ChildItem -Path src -Recurse -Filter *.java | Select-Object -ExpandProperty FullName
     $sources += Get-ChildItem -Path "$work\gen" -Recurse -Filter *.java | Select-Object -ExpandProperty FullName

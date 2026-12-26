@@ -28,6 +28,11 @@ html, body {
 body.viewing { overflow: hidden; }
 
 .hidden { display: none !important; }
+
+/* View-only images: no long-press save / drag / selection context menu. */
+img { pointer-events: none; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
+img, canvas, #grid, #stage, #viewer { -webkit-touch-callout: none; }
+#grid, #stage, #viewer { user-select: none; -webkit-user-select: none; }
 .muted { color: var(--muted); font-size: 12px; }
 
 header#bar {
@@ -206,6 +211,10 @@ main#grid {
 #hud .hud-actions .pill.on {
   background: rgba(18,52,92,.86); border-color: var(--accent); color: #9cc9ff;
   box-shadow: 0 0 0 1px rgba(77,163,255,.3), 0 0 10px rgba(77,163,255,.25);
+}
+#hud .hud-actions .pill.pro {
+  background: rgba(18,52,92,.86); border-color: var(--accent); color: #b9dcff;
+  font-weight: 600;
 }
 
 @media (max-width: 560px) {

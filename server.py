@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import preview
 from version import __version__
@@ -319,6 +319,25 @@ def clear_disk_cache():
         pass
 
 
+def _hide_cache_dir(path):
+    """Best-effort: mark the cache/data folder hidden for its file browser."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+            if attrs != -1 and not (attrs & 0x2):
+                ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs | 0x2)
+        elif sys.platform == "darwin":
+            import ctypes
+            libc = ctypes.CDLL(None)
+            st = os.stat(path)
+            hidden = 0x8000  # UF_HIDDEN
+            if not (getattr(st, "st_flags", 0) & hidden):
+                libc.chflags(path, getattr(st, "st_flags", 0) | hidden)
+    except Exception:
+        pass
+
+
 def clear_image_cache():
     """Clear both memory and disk image caches (manual clear)."""
     clear_memory_cache()
@@ -363,6 +382,7 @@ def get_image(item, kind):
         if disk:
             try:
                 os.makedirs(os.path.dirname(disk), exist_ok=True)
+                _hide_cache_dir(os.path.dirname(disk))
                 tmp = "%s.%d.tmp" % (disk, threading.get_ident())
                 with open(tmp, "wb") as f:
                     f.write(data)
@@ -429,12 +449,93 @@ class Handler(BaseHTTPRequestHandler):
                 log("[img] error", item["name"], exc)
                 return self._send(500, b"render failed")
             return self._send(200, data, "image/jpeg", {
-                "Cache-Control": "public, max-age=31536000, immutable",
+                # View-only preview. Do not persist it in a client/browser
+                # cache; the server's own hidden render cache still applies.
+                "Cache-Control": "private, no-store",
                 "ETag": '"%s-%s"' % (iid, int(item["mtime"])),
+                "X-Content-Type-Options": "nosniff",
             })
+        if path.startswith("/raw/"):
+            # Original RAW download is a Pro-edition capability. Standard
+            # web/APK previews must never be handed the full RAW through /img;
+            # this separate endpoint requires the Pro APK's native header.
+            if self.headers.get("X-CLReview-Pro") != "raw-v1":
+                return self._send(403, b"raw download requires CL Review Pro APK")
+            iid = path[len("/raw/"):]
+            with state_lock:
+                item = items.get(iid)
+            if not item:
+                return self._send(404, b"not found")
+            try:
+                folder = os.path.realpath(cfg.folder)
+                full = os.path.realpath(os.path.join(cfg.folder, item["rel"]))
+                if not full.startswith(folder + os.sep) or not os.path.isfile(full):
+                    return self._send(404, b"not found")
+                return self.serve_raw(item, full)
+            except OSError:
+                return self._send(404, b"not found")
         if path == "/":
             path = "/index.html"
         return self.serve_static(path)
+
+    def serve_raw(self, item, full):
+        """Stream the original RAW (attachment) with single-range resume."""
+        size = os.path.getsize(full)
+        start, end = 0, size - 1
+        status = 200
+        rng = self.headers.get("Range", "").strip()
+        if rng:
+            try:
+                if not rng.startswith("bytes=") or "," in rng:
+                    raise ValueError
+                first, last = rng[6:].split("-", 1)
+                if first == "":
+                    if last == "":
+                        raise ValueError
+                    start = max(0, size - int(last))
+                    end = size - 1
+                else:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                if size == 0 or start < 0 or start > end or start >= size:
+                    raise ValueError
+                end = min(end, size - 1)
+                status = 206
+            except (ValueError, TypeError):
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = end - start + 1 if size else 0
+        fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\'
+                           else "_" for c in item["name"]) or "raw-file"
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Content-Disposition",
+                         "attachment; filename=\"%s\"; filename*=UTF-8''%s"
+                         % (fallback, quote(item["name"], safe="")))
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command == "HEAD" or size == 0:
+            return
+        try:
+            with open(full, "rb") as f:
+                f.seek(start)
+                left = length
+                while left > 0:
+                    chunk = f.read(min(256 * 1024, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def serve_static(self, path):
         full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
@@ -625,6 +726,7 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
         _log_target[0] = None
 
     os.makedirs(cfg.data, exist_ok=True)
+    _hide_cache_dir(cfg.data)
     scan_once(first=True)
     for iid, saved in load_ratings().items():
         if iid in items:

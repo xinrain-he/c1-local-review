@@ -195,6 +195,17 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
   图片区域自动让出底栏高度，按键不再压在照片上
 - **v1.5.2 / 服务端 v2.4.8**：顶栏「刷新」右侧新增「服务器」胶囊（仅 APK 的 `C1Host` 原生桥存在时显示），
   点击回到「选择服务器」页面；移除原来覆盖在刷新上的半透明齿轮悬浮按钮。浏览器 / PWA 不显示该按钮。
+- **v1.5.3 / 服务端 v2.4.9**：
+  - **只查看，不下载图片**：网页和普通 APK 禁止长按/右键/拖拽保存图片、禁止选区与 `Ctrl/Cmd+S`；
+    APK WebView 额外关闭长按菜单、缓存并拦截网页下载。图片请求 `/img/...` 响应改为 `private, no-store`，
+    WebView 关闭图片磁盘缓存并在切换/退出时清理；服务端渲染缓存仍在用户隐藏目录中（Windows/macOS 设置隐藏属性）。
+    说明：这是界面/客户端层面限制，不能阻止截图、开发者工具或抓包；不具备 DRM 强度。
+  - **高规格版 APK（`CL Review Pro`，文件名 `CLReview-v1.5.3-Pro.apk`）**：查看器底部多一个「下载 RAW」胶囊，
+    用 Android `DownloadManager` 下载当前照片对应的原始 RAW（保存到 `Downloads/CLReview/`）。请求走独立
+    `GET /raw/<id>`，服务端要求 `X-CLReview-Pro: raw-v1` 且流式返回原文件（`application/octet-stream` +
+    `Content-Disposition: attachment`，支持单段 Range 断点续传）；没有该请求头的 `/raw` 请求返回 403。
+    高规格版与普通版同包名同签名，只能装其一；**RAW 下载需要服务端 v2.4.9+**。该请求头是可被伪造的客户端能力门，
+    不是账号/密码级权限。构建：`android\build-apk.ps1`（普通）或 `android\build-apk.ps1 -Pro`。
 - 程序显示名统一为 **CL Review（Capture Local Review）**；内部包名 `com.c1review`、
   API 标识 `c1-local-review`、数据目录 `~/.c1-local-review` 等保持不变，旧版设置与 APK 可继续覆盖升级
 - v1.3.0 起按系统状态栏 / 导航栏真实安全区留白（全面屏顶部不再压状态栏，底部按键不会再被导航条挡住）；
