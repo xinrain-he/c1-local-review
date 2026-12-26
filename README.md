@@ -221,10 +221,11 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
 - 原生 ArkUI 连接页填写 IP/端口；连接后 ArkWeb 用 `loadData` + 服务端 origin 加载内联的打包界面，不依赖服务端静态页面版本
 - `network_config.json` 放行 ArkWeb / Network Kit 明文 HTTP；ArkWeb 禁止长按菜单、不缓存图片；共享 `static` 的禁保存逻辑同样生效
 - 当前为 **unsigned HAP**（没有开发者签名配置，不能直接装真机）；用 DevEco Studio 26.0.1 / API 26 为 `com.CLReview.hmos` 配置签名即可，详见 [harmony/README.md](harmony/README.md)
+- AGC 上传用 Release App Pack：`dist/CLReview-Harmony-v<版本>-release-unsigned.app`（`harmony\build-app.ps1`）；应用身份固定 `com.CLReview.hmos`，包文件名跟随项目 `CLReview` 与 `version.py` 版本
 - 另配有正式 **1024 分层图标**和 AGC 用 1024 / 216 图标（`harmony/agc-assets/`，预览 `harmony/icon-preview.png`）；本机华为账号自动签出的 **debug signed HAP** 与证书/profile 在本地 `harmony/signing/`（已 gitignore），用于调试设备测试
 - 当前尚未接真机测试；连接页仅手动 IP/端口，还没有 Android 版的局域网自动扫描
 
-**以后每次生成客户端**：运行 `powershell -ExecutionPolicy Bypass -File .\build-clients.ps1`，会同时构建 Android 普通版、Android Pro、鸿蒙普通版。只重建鸿蒙可用 `.\harmony\build-hap.ps1`；只重建 Android 可用 `.\android\build-apk.ps1`（加 `-Pro` 为高规格版）。版本号统一读 `version.py`。
+**以后每次生成客户端**：运行 `powershell -ExecutionPolicy Bypass -File .\build-clients.ps1`，会同时构建 Android 普通版、Android Pro、鸿蒙普通版（带本地签名配置时含 signed HAP，以及 Release `.app` 上传包）。只重建鸿蒙 HAP 可用 `.\harmony\build-hap.ps1`，只重建 `.app` 可用 `.\harmony\build-app.ps1`；只重建 Android 可用 `.\android\build-apk.ps1`（加 `-Pro` 为高规格版）。版本号统一读 `version.py`。
 
 ## 为什么不做成 Capture One 插件
 

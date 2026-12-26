@@ -23,10 +23,12 @@ if (-not $AndroidOnly) {
         & "$PSScriptRoot\harmony\build-hap.ps1" -Signed
         if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS signed build failed' }
     }
+    & "$PSScriptRoot\harmony\build-app.ps1"
+    if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS .app build failed' }
 }
 
 Get-ChildItem "$PSScriptRoot\dist" | Where-Object {
     $versionMatch = Select-String -Path (Join-Path $PSScriptRoot 'version.py') -Pattern '__version__\s*=\s*"([^"]+)"'
     $version = $versionMatch.Matches[0].Groups[1].Value
-    $_.Name -match ("v" + [regex]::Escape($version) + "(-Pro)?\.apk$|Harmony-v" + [regex]::Escape($version) + ".*\.hap$")
+    $_.Name -match ("v" + [regex]::Escape($version) + "(-Pro)?\.apk$|Harmony-v" + [regex]::Escape($version) + ".*\.(hap|app)$")
 } | Select-Object Name, @{n='KB';e={[math]::Round($_.Length/1KB,1)}} | Format-Table -AutoSize

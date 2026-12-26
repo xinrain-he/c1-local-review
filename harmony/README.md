@@ -21,7 +21,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\harmony\build-hap.ps1
 
 # 全部客户端（Android 普通 + Pro，鸿蒙普通）
 .\build-clients.ps1
+
+# AGC 上传用 Release App Pack（.app）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\harmony\build-app.ps1
 ```
+
+`build-app.ps1` 调 `hvigorw assembleApp --mode project -p product=default -p buildMode=release`，输出
+`../dist/CLReview-Harmony-v<版本>-release-unsigned.app`。这是 SDK 26.0.0+ 的 Release `.app` 上传包：
+`pack.info` 中 `releaseType=Release`、内含 HAP 的 `debug=false/buildMode=release`；Android 包仍叫
+`CLReview-v<安卓版本>.apk`，鸿蒙包名统一为 `CLReview-Harmony-v<版本>-*`（版本跟随 `version.py`；
+bundleName 固定 `com.CLReview.hmos`，不随版本变动）。`.app` 本地不签名，按 AGC 26.0.0+ 流程在
+AppGallery Connect 使用云管理证书与 Profile 重新签名。
 
 `build-hap.ps1` 会从 `version.py` 写 `versionName` / `versionCode` 到暂存工程的 `AppScope/app.json5`，同步 `../static/*` 到 `resources/rawfile/www/`，调 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon`，再复制为
 `../dist/CLReview-Harmony-v<版本>-unsigned.hap`。暂存目录用 `.stage-build`，不污染签入源码。

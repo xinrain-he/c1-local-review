@@ -13,6 +13,9 @@ android/res/gen/
 harmony/oh_modules/
 harmony/.hvigor/
 harmony/.stage-*/
+harmony/.appbuild/
+harmony/.appstage/
+harmony/.signstage/
 harmony/entry/build/
 harmony/local.properties
 harmony/entry/src/main/resources/rawfile/www/
