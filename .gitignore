@@ -10,5 +10,11 @@ dist/
 android/build/
 android/assets/
 android/res/gen/
+harmony/oh_modules/
+harmony/.hvigor/
+harmony/.stage-*/
+harmony/entry/build/
+harmony/local.properties
+harmony/entry/src/main/resources/rawfile/www/
 *.log
 shot-*.png
