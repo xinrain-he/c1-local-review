@@ -40,7 +40,7 @@ CLReview-v<版本>.exe --serve --folder "D:\Shoot\Capture" --port 6866
 | `--depth` | 6 | 递归扫描的最大层数 |
 | `--quality` | 90 | JPEG 输出质量（界面已隐藏该项，固定 90；命令行可显式覆盖） |
 | `--all-images` | 关 | 连 JPG/TIFF/PNG 一起列出（默认只列相机 RAW） |
-| `--data` | `~/.c1-local-review` | 本地状态（旋转等）存储位置 |
+| `--data` | `~/.c1-local-review` | 本地状态（已看/已见等）存储位置 |
 
 ## 自动找会话（不用插件）
 
@@ -150,8 +150,7 @@ xcode-select --install        # 只需一次
   - 详细 RAW 兼容性报告与覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
   - 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、ICC、元数据，失败返回非零）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
-- **触屏手势**：全屏里**左滑下一张、右滑上一张**；放大后用单指拖动平移，双指捏合缩放
-- **滑动动画**：手指拖动时图片跟手位移，松手后滑出、下一张从侧边滑入（按钮、方向键同样有滑动动画）
+- **触屏手势**：大图放大后单指拖动平移、双指捏合缩放；已取消左右滑动切图和左右方向键/两侧箭头切图，避免观看时误切
 - **曝光辅助**（全屏底部按键）：**亮度**直方图、**RGB** 直方图、**热力图**（按亮度着色的伪彩色，蓝暗红亮）、**高光**警告（亮度 > 250 的区域红色闪烁）；快捷键 `H` / `R` / `T` / `C`
   - 打开**热力图**（`T`）时同步显示颜色—亮度图例，标出 **0 / 64 / 128 / 192 / 255**；标尺与热力图使用同一张 LUT。
     与直方图同时打开时，竖屏上下排列、横屏并排，不遮挡图例或直方图
@@ -163,18 +162,16 @@ xcode-select --install        # 只需一次
 - **缓存保留与清理（v2.4.3）**：
   - 磁盘缓存**跨运行保留**，启动时不再清空；程序**退出时会询问是否清空缓存**，可选保留或清空
   - 界面有 **清空缓存** 按钮可手动清空
-  - 缓存键包含文件 mtime/size/旋转/`RENDER_REV`/JPEG 质量；只升级程序版本不会让缓存失效，
+  - 缓存键包含文件 mtime/size/`RENDER_REV`/JPEG 质量；只升级程序版本不会让缓存失效，
     改动渲染逻辑并提升 `RENDER_REV` 后旧缓存自动不再命中（可清空回收）
   - 内存缓存按最近使用顺序保留最近 **100 张图**（含大图/缩略图变体，LRU）
 - 大图仍按需加载 2560px；JPEG 默认质量 90
 - **方向修正**：内嵌 JPEG 的 EXIF 方向优先，没有就用 RAW 的方向（0x0112）；
   Canon CR3 从 `moov/uuid/CMT1` 的 TIFF IFD0 读取（R5 Mark II 的 `.cr3` 方向 8 已验证）；
   HEVC CR3 解码出的预览没有 EXIF，同样回退到 CMT1；两种预览模式走同一套规则
-- **手动旋转**：查看器里 `↺` / `↻`（键盘 `[` `]`），按图保存，任何歪的图都能转正
-  （适马 X3F 没有可读的方向信息，只能手动）
+- **方向**：只跟随拍摄的 EXIF 方向自动转正。手动旋转按钮 `↺` / `↻`、键盘 `[` `]` 和旧的手动旋转记录已移除/不再生效，适合配合 XC 联机拍摄跟随相机角度
 - 按名称或时间排序
-- **跟随模式**：自动切到最新拍摄的那张；查看器里也有「跟随」按钮——
-  手动翻到非最新一张会自动熄灭，再点亮就跳回最新并继续跟随
+- **跟随模式**：点亮「跟随」胶囊即可（只切换点亮状态，不再显示「跟随中」文字），自动切到最新拍摄的那张；手动打开旧图会自动熄灭，再点亮就跳回最新并继续跟随。**跟随中若当前文件被删除，不跳回列表**：保持查看器并切到剩余最新一张（没有剩余也留在查看器）；非跟随模式删除当前文件仍回列表
 - **开机自启**：勾选后写入 `HKCU\...\Run`，取消勾选即移除；启动后按"自动开服务"直接开拍
 - 记住窗口位置和大小
 - PWA，可安装到安卓桌面
@@ -206,22 +203,23 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
     `Content-Disposition: attachment`，支持单段 Range 断点续传）；没有该请求头的 `/raw` 请求返回 403。
     高规格版与普通版同包名同签名，只能装其一；**RAW 下载需要服务端 v2.4.9+**。该请求头是可被伪造的客户端能力门，
     不是账号/密码级权限。构建：`android\build-apk.ps1`（普通）或 `android\build-apk.ps1 -Pro`。
+- **v1.5.4 / 服务端 v2.5.0**：跟随中删除当前文件不跳列表（切到剩余最新或保持查看器）；大图取消左右滑动、左右方向键和两侧箭头切图；跟随胶囊仅点亮、不显示「跟随中」；移除手动旋转（含旧旋转记录），只按拍摄 EXIF 方向
 - 程序显示名统一为 **CL Review（Capture Local Review）**；内部包名 `com.c1review`、
   API 标识 `c1-local-review`、数据目录 `~/.c1-local-review` 等保持不变，旧版设置与 APK 可继续覆盖升级
 - v1.3.0 起按系统状态栏 / 导航栏真实安全区留白（全面屏顶部不再压状态栏，底部按键不会再被导航条挡住）；
-  查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随 / 旋转），
+  查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随），
   暗色半透明底在亮画面上也清晰可辨
 
-## 鸿蒙客户端（ArkUI + ArkWeb，v2.4.9）
+## 鸿蒙客户端（ArkUI + ArkWeb，v2.5.0）
 
 独立工程在 [`harmony/`](harmony/)，`bundleName` 为 **`com.CLReview.hmos`**，复用同一份 `static/` 界面（构建时打进 rawfile）。
 
-- **普通版** `dist/CLReview-Harmony-v2.4.9-unsigned.hap`（CL Review）：只读，图片不可下载/保存
+- **普通版** `dist/CLReview-Harmony-v2.5.0-unsigned.hap`（CL Review）：只读，图片不可下载/保存
 - 按用户决定，鸿蒙不做 Pro 版（Android Pro 版保留，见上文）
 - 原生 ArkUI 连接页填写 IP/端口；连接后 ArkWeb 用 `loadData` + 服务端 origin 加载内联的打包界面，不依赖服务端静态页面版本
 - `network_config.json` 放行 ArkWeb / Network Kit 明文 HTTP；ArkWeb 禁止长按菜单、不缓存图片；共享 `static` 的禁保存逻辑同样生效
 - 默认产出 **unsigned HAP**；本机有发布证书/Profile 时 `-Signed` 产出 **signed HAP**，详见 [harmony/README.md](harmony/README.md)
-- AGC 上传用 **Release App Pack 必须签 `.app` 容器**：`dist/CLReview-Harmony-v<版本>-release-signed.app`（`harmony\build-app.ps1 -Signed`；未签名 `.app` 会被 AGC 判 991）。已在 AGC 上传 `仅测试` 验证合法性 `已达标`。应用身份固定 `com.CLReview.hmos`，包文件名跟随项目 `CLReview` 与 `version.py` 版本
+- AGC 上传用 **Release App Pack 必须签 `.app` 容器**：`dist/CLReview-Harmony-v<版本>-release-signed.app`（`harmony\build-app.ps1 -Signed`；未签名 `.app` 会被 AGC 判 991）。2.4.9 包已在 AGC `仅测试` 验证合法性 `已达标`；2.5.0 新 signed 包待上传/自检。应用身份固定 `com.CLReview.hmos`，包文件名跟随项目 `CLReview` 与 `version.py` 版本
 - 另配有正式 **1024 分层图标**和 AGC 用 1024 / 216 图标（`harmony/agc-assets/`，预览 `harmony/icon-preview.png`）；本机已有华为发布证书/发布 Profile，签名材料在本地 `harmony/signing/`（已 gitignore）
 - 当前尚未接真机测试；连接页仅手动 IP/端口，还没有 Android 版的局域网自动扫描
 

@@ -1,7 +1,7 @@
 # CL Review · HarmonyOS 客户端（普通版）
 
 ArkUI + ArkWeb 的鸿蒙客户端，复用服务端同一份 `static/` 界面（构建时打进 HAP 的 rawfile）。
-`bundleName` 为 **`com.CLReview.hmos`**，版本跟随 `version.py`（当前 2.4.9）。
+`bundleName` 为 **`com.CLReview.hmos`**，版本跟随 `version.py`（当前 2.5.0）。
 按 2026-12-26 用户决定：**鸿蒙只做普通版，不做 Pro 版**（Android Pro 版保留）。
 
 ## 能力
@@ -37,9 +37,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\harmony\build-app.ps1 -Sig
 `debug=false/buildMode=release`。Android 包仍叫 `CLReview-v<安卓版本>.apk`，鸿蒙包名统一为
 `CLReview-Harmony-v<版本>-*`（版本跟随 `version.py`；bundleName 固定 `com.CLReview.hmos`，不随版本变动）。
 
-**AGC 实测（2026-12-26）**：`...-release-signed.app`（121,024 B）上传 `仅测试` 后，合法性
+**AGC 实测（2026-12-26，2.4.9）**：`...-release-signed.app`（121,024 B）上传 `仅测试` 后，合法性
 `已达标`（包名 `com.CLReview.hmos`、版本 `2.4.9 / 1020409`、手机/平板）。旧 unsigned 包
-991、用 debug Profile 的 signed 包 993，均不能上传。
+991、用 debug Profile 的 signed 包 993，均不能上传。2.5.0 新包已按同样流程签好，待重新上传自检。
 
 `build-hap.ps1` 会从 `version.py` 写 `versionName` / `versionCode` 到暂存工程的 `AppScope/app.json5`，同步 `../static/*` 到 `resources/rawfile/www/`，调 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon`，再复制为
 `../dist/CLReview-Harmony-v<版本>-unsigned.hap`。加 `-Signed` 时以 release 模式构建并用

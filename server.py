@@ -345,7 +345,9 @@ def clear_image_cache():
 
 
 def get_image(item, kind):
-    rotate = int(item.get("rotate") or 0)
+    # Follow the camera's EXIF orientation only. Legacy manual-rotation
+    # metadata is ignored so the preview never gets a second rotation.
+    rotate = 0
     key = (item["id"], item["mtime"], kind, rotate)
     owner = None
     # Single-flight: if several clients ask for the same uncached image/size
@@ -603,10 +605,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "unknown id"}, 404)
             # Rating / colour tags were removed: they could not be kept in sync
             # with Capture One, so the client no longer offers them.
-            if "rotate" in body:
-                item["rotate"] = int(body["rotate"]) % 360
-            if "rotate_by" in body:
-                item["rotate"] = (int(item.get("rotate") or 0) + int(body["rotate_by"])) % 360
             save_ratings()
             broadcast({"type": "updated", "item": dict(item)})
             return self._json({"ok": True, "item": item})
@@ -732,7 +730,6 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
         if iid in items:
             items[iid]["rating"] = saved.get("rating", 0)
             items[iid]["color"] = saved.get("color", 0)
-            items[iid]["rotate"] = saved.get("rotate", 0)
             if saved.get("seen"):
                 items[iid]["seen"] = saved["seen"]
     if items:

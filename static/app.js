@@ -39,7 +39,7 @@
 
   // ---------------------------------------------------------------- utilities
   const imgUrl = (it, size) =>
-    `/img/${it.id}?s=${size}&v=${Math.round(it.mtime)}&rot=${it.rotate || 0}` +
+    `/img/${it.id}?s=${size}&v=${Math.round(it.mtime)}` +
     `&r=${encodeURIComponent(state.rev || '')}`;
 
   function sorted() {
@@ -57,8 +57,10 @@
       return state.items.get(state.latestId);
     }
     let best = null;
+    let bestKey = -Infinity;
     for (const it of state.items.values()) {
-      if (!best || it.mtime > best.mtime) best = it;
+      const key = Math.max(it.seen || 0, it.mtime);
+      if (!best || key > bestKey) { best = it; bestKey = key; }
     }
     return best;
   }
@@ -66,7 +68,6 @@
   function syncFollowUi() {
     $('#follow').classList.toggle('on', state.follow);
     vfollow.classList.toggle('on', state.follow);
-    vfollow.textContent = state.follow ? '跟随中' : '跟随';
   }
 
   function setFollow(on) {
@@ -132,7 +133,16 @@
       case 'removed':
         state.items.delete(msg.id);
         removeCard(msg.id);
-        if (state.viewerId === msg.id) closeViewer();
+        if (state.viewerId === msg.id) {
+          if (state.follow) {
+            // Keep the viewer open while following; jump to the newest
+            // remaining photo instead of dropping back to the grid.
+            const next = latestItem();
+            if (next) openViewer(next.id);
+          } else {
+            closeViewer();
+          }
+        }
         break;
       case 'latest':
         state.latestId = msg.id;
@@ -590,7 +600,6 @@
     resetZoom();
     renderHud(it);
     loadPhoto(it);
-    preloadNeighbors();
   }
 
   function closeViewer() {
@@ -837,60 +846,6 @@
   stage.addEventListener('pointerup', endPointer);
   stage.addEventListener('pointercancel', endPointer);
 
-  // Swipe navigation uses touch events: mobile browsers cancel the pointer
-  // stream as soon as they think the gesture might be a scroll.
-  let touchSwipe = null;
-  const swipeThreshold = () => Math.max(40, Math.min(120, window.innerWidth * 0.08));
-
-  stage.addEventListener('touchstart', (e) => {
-    if (e.touches.length === 1 && zoom.scale <= 1) {
-      const t = e.touches[0];
-      touchSwipe = { x: t.clientX, y: t.clientY, t: Date.now(), horizontal: null };
-      clearTimeout(snapTimer);
-      setTransitions(0);
-    } else {
-      touchSwipe = null;
-      dragDx = 0;
-    }
-  }, { passive: true });
-
-  stage.addEventListener('touchmove', (e) => {
-    if (!touchSwipe || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - touchSwipe.x;
-    const dy = t.clientY - touchSwipe.y;
-    if (touchSwipe.horizontal === null && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
-      touchSwipe.horizontal = Math.abs(dx) > Math.abs(dy);
-    }
-    if (touchSwipe.horizontal) {
-      e.preventDefault();               // don't let the browser page-scroll
-      dragDx = dx * 0.6;                // photo follows the finger
-      applyTransform(dragDx);
-    }
-  }, { passive: false });
-
-  stage.addEventListener('touchend', (e) => {
-    if (!touchSwipe) return;
-    const start = touchSwipe;
-    touchSwipe = null;
-    const t = e.changedTouches[0];
-    const dx = t.clientX - start.x;
-    const dy = t.clientY - start.y;
-    const elapsed = Date.now() - start.t;
-    if (elapsed < 1200 && Math.abs(dx) > swipeThreshold() &&
-        Math.abs(dx) > Math.abs(dy) * 1.2) {
-      dragDx = dx * 0.6;
-      if (!step(dx < 0 ? 1 : -1)) snapBack();
-    } else {
-      snapBack();
-    }
-  }, { passive: true });
-
-  stage.addEventListener('touchcancel', () => {
-    touchSwipe = null;
-    snapBack();
-  }, { passive: true });
-
   stage.addEventListener('dblclick', () => {
     setTransitions(0);
     if (zoom.scale > 1) resetZoom();
@@ -909,8 +864,6 @@
     setMeta(state.viewerId, { rotate_by: deg });
   }
 
-  $('#prev').addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
-  $('#next').addEventListener('click', (e) => { e.stopPropagation(); step(1); });
   $('#close').addEventListener('click', closeViewer);
   $('#reload').addEventListener('click', () => {
     if (window.C1Host && typeof window.C1Host.reloadUi === 'function') {
@@ -919,8 +872,6 @@
       location.reload();
     }
   });
-  $('#rotl').addEventListener('click', () => rotateBy(-90));
-  $('#rotr').addEventListener('click', () => rotateBy(90));
   viewer.addEventListener('click', (e) => { if (e.target === viewer) closeViewer(); });
 
   btnLum.addEventListener('click', (e) => { e.stopPropagation(); toggleHist('lum'); });
@@ -980,11 +931,7 @@
       return;
     }
     if (e.key === 'Escape') return closeViewer();
-    if (e.key === 'ArrowLeft') return step(-1);
-    if (e.key === 'ArrowRight') return step(1);
     if (e.key === 'f' || e.key === 'F') return toggleFollow();
-    if (e.key === '[') return rotateBy(90);
-    if (e.key === ']') return rotateBy(-90);
     if (e.key === 'h' || e.key === 'H') return toggleHist('lum');
     if (e.key === 'r' || e.key === 'R') return toggleHist('rgb');
     if (e.key === 't' || e.key === 'T') return toggleHeat();
