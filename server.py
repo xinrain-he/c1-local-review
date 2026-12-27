@@ -269,9 +269,9 @@ def image_cache_dir():
 
 
 def _disk_cache_path(item, kind, rotate):
-    raw = "%s|%s|%s|%s|%s|%s|%s" % (
+    raw = "%s|%s|%s|%s|%s|%s|%s|%s" % (
         item["id"], int(item["mtime"]), item["size"], kind, rotate,
-        preview.RENDER_REV, cfg.quality)
+        preview.RENDER_REV, cfg.quality, cfg.preview_source)
     name = hashlib.sha1(raw.encode("utf-8")).hexdigest() + ".jpg"
     return os.path.join(image_cache_dir(), name)
 
@@ -348,7 +348,7 @@ def get_image(item, kind):
     # Follow the camera's EXIF orientation only. Legacy manual-rotation
     # metadata is ignored so the preview never gets a second rotation.
     rotate = 0
-    key = (item["id"], item["mtime"], kind, rotate)
+    key = (item["id"], item["mtime"], kind, rotate, cfg.preview_source)
     owner = None
     # Single-flight: if several clients ask for the same uncached image/size
     # at once, only the first renders it; the others wait for the result.
@@ -701,7 +701,12 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     cfg.log = log_path
     cfg.exts = preview.IMAGE_EXTS if all_images else preview.RAW_EXTS
     cfg.write_xmp = bool(write_xmp)
-    cfg.preview_source = "embedded" if str(preview_source).lower() == "embedded" else "cache"
+    requested = str(preview_source).lower()
+    if requested not in ("cache", "embedded", "raw"):
+        requested = "cache"
+    if requested == "raw" and not preview.raw_decode_available():
+        raise RuntimeError("preview mode 'raw' requires the optional rawpy package")
+    cfg.preview_source = requested
     preview.set_preview_mode(cfg.preview_source)
 
     with state_lock:
@@ -787,9 +792,10 @@ def main():
     ap.add_argument("--log", default=None, help="write log lines to this file")
     ap.add_argument("--all-images", action="store_true",
                     help="also serve JPEG/TIFF/PNG, not just camera RAW")
-    ap.add_argument("--preview", choices=("cache", "embedded"), default="embedded",
+    ap.add_argument("--preview", choices=("cache", "embedded", "raw"), default="embedded",
                     help="cache = Capture One proxy (adjusted, supports Nikon HE); "
-                         "embedded = JPEG inside the RAW (unadjusted)")
+                         "embedded = JPEG inside the RAW (unadjusted); "
+                         "raw = experimental LibRaw self-decode (SL3 baseline calibrated, slower)")
     ap.add_argument("--write-xmp", action="store_true",
                     help="write rating/colour tag into a .xmp sidecar next to each photo")
     ap.add_argument("--no-browser", action="store_true")
