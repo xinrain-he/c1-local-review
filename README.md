@@ -120,6 +120,8 @@ xcode-select --install        # 只需一次
 > Nikon 的 HE / HE*（Zf、Z8、Z9 的“高效压缩”）只嵌了 160×120 缩略图，
 > 这类文件会很小；想根本解决，请在相机里改用“无损压缩”。
 
+> 源码提醒：`preview.PREVIEW_MODE` 的模块级默认值是 `cache`（直接 import `preview` 调 `render()` 会优先 `.cop`，并保留其 ICC）；但 CL 的程序入口会显式覆盖：CLI `--preview` 默认 `embedded`，GUI 固定传入 `embedded`。只有显式 `--preview cache` 才走 Capture One 代理——它是 C1 调整后的代理，不是 RAW 自解码；`embedded` 是相机 RAW 里内嵌的 JPEG，不套任何自解码曝光基线/颜色曲线。
+
 ## 功能
 
 - 新文件进目录后约 0.5 秒出现在页面（SSE 推送，不用刷新）
@@ -148,7 +150,8 @@ xcode-select --install        # 只需一次
     `RENDER_REV = 10` 自动让旧缓存失效。HDR HEVC 预览由 pillow-heif 转 8bit RGB，输出按 sRGB、无 ICC
     - 颜色/EXIF 专项报告：`docs/color-exif-2026-12-23.md`；206 行新覆盖表：`docs/raw-metadata-2026-12-23.csv`
   - 详细 RAW 兼容性报告与覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
-  - 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、ICC、元数据，失败返回非零）
+- 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、ICC、元数据，失败返回非零）
+- SL3 DNG 隔离回归：`python tools\verify_sl3_dng.py --samples D:\Desktop\test\SL3`（只读样本；复制 9 个唯一 DNG 到无 `CaptureOne/`/C1 JPG 的临时目录，核对内嵌 9520×6336 → 方向 8 后 6336×9520、metadata、cache 代理 ICC 536 vs embedded ICC 0）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
 - **触屏手势**：大图**左右滑动切上一张/下一张**；放大后单指拖动平移、双指捏合缩放。左右方向键和两侧箭头切图已取消
 - **曝光辅助**（全屏底部按键）：**亮度**直方图、**RGB** 直方图、**热力图**（按亮度着色的伪彩色，蓝暗红亮）、**高光**警告（亮度 > 250 的区域红色闪烁）；快捷键 `H` / `R` / `T` / `C`
