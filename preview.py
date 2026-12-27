@@ -15,6 +15,16 @@ from datetime import datetime
 
 from PIL import Image, ImageOps
 
+try:  # optional self-decode path (Leica SL3 calibrated); embedded/cache never need it
+    import numpy as _np
+    import rawpy as _rawpy
+
+    HAS_RAWPY = True
+except Exception:
+    _np = None
+    _rawpy = None
+    HAS_RAWPY = False
+
 try:  # registers the JPEG XL plugin used by Capture One's .cop proxies
     import pillow_jxl  # noqa: F401
 
@@ -180,7 +190,8 @@ PREVIEW_MODE = "cache"
 
 def set_preview_mode(mode):
     global PREVIEW_MODE
-    PREVIEW_MODE = "embedded" if str(mode).lower() == "embedded" else "cache"
+    mode = str(mode).lower()
+    PREVIEW_MODE = mode if mode in ("cache", "embedded", "raw") else "cache"
     _COP_CACHE.clear()
 
 
@@ -973,6 +984,121 @@ def _match_tone(im, reference_path):
         return im
 
 
+# -------------------------------------------------------- optional RAW self-decode
+# Calibrated against Capture One renderings, NOT against the camera embedded JPEG.
+# Only the Leica SL3 corpus was fitted (9 frames): +1.00 EV and contrast 0.33.
+# The final per-channel chain mirrors x3f-hdr-core 0.10.0: tone premap LUT ->
+# shoulder -> saturation 1.10 -> sRGB encode LUT -> default contrast 1.08.
+_RAW_SRGB_LUT = None
+_RAW_DEV_LUTS = {}
+_RAW_LUT_N = 4096
+_RAW_LUT_MAX = 8.0
+
+
+def raw_decode_available():
+    """Whether the optional rawpy/LibRaw self-decode path can be used."""
+    return bool(HAS_RAWPY)
+
+
+def _raw_lut(contrast):
+    """Pre-mapped linear scene LUT matching x3f-hdr-core TonePremapLut.
+
+    Returned values are already passed through the default shoulder, so a
+    per-pixel exp/pow is not needed.  Table is sampled quadratically
+    (x = 8*(i/N)^2), which avoids shadow banding.
+    """
+    global _RAW_SRGB_LUT
+    ratio = (1.0 + max(-1.0, min(1.0, float(contrast)))) / 1.08
+    key = round(ratio, 6)
+    dev = _RAW_DEV_LUTS.get(key)
+    if dev is None:
+        i = _np.arange(_RAW_LUT_N + 1, dtype=_np.float64)
+        u = i / _RAW_LUT_N
+        x = _RAW_LUT_MAX * u * u
+        shoulder = 1.0 - _np.exp(-x)
+        enc = _np.where(shoulder <= 0.0031308, 12.92 * shoulder,
+                        _np.power(shoulder, 1.0 / 2.4) * 1.055 - 0.055)
+        target = _np.clip(0.5 + (enc - 0.5) * ratio, 0.0, 1.0)
+        dec = _np.where(target <= 0.04045, target / 12.92,
+                        _np.power((target + 0.055) / 1.055, 2.4))
+        dec = _np.minimum(dec, 0.999999)
+        dev = (1.0 - _np.exp(-(-_np.log(1.0 - dec)))).astype(_np.float32)
+        _RAW_DEV_LUTS[key] = dev
+    if _RAW_SRGB_LUT is None:
+        xs = _np.arange(4097, dtype=_np.float64) / 4096.0
+        vs = _np.where(xs <= 0.0031308, xs * 12.92,
+                       _np.power(xs, 1.0 / 2.4) * 1.055 - 0.055)
+        _RAW_SRGB_LUT = _np.clip(vs, 0.0, 1.0).astype(_np.float32)
+    return dev, _RAW_SRGB_LUT
+
+
+def _raw_develop_params(path):
+    """SL3 corpus baseline only; other cameras stay on the generic render."""
+    meta = raw_metadata(path)
+    make = (meta.get("make") or "").strip().upper()
+    model = (meta.get("model") or "").strip().upper()
+    if "LEICA" in make and model == "LEICA SL3":
+        try:
+            ev = float(os.environ.get("CLREVIEW_SL3_RAW_EV", "1.0"))
+            contrast = float(os.environ.get("CLREVIEW_SL3_RAW_CONTRAST", "0.33"))
+        except (TypeError, ValueError):
+            ev, contrast = 1.0, 0.33
+        return ev, contrast
+    return 0.0, 0.08
+
+
+def _raw_develop_rgb16(rgb16, ev, contrast):
+    """Apply the X3F HDR 0.10.0 SL3 look + default render chain to 16-bit linear."""
+    np = _np
+    h, w = rgb16.shape[:2]
+    out = np.empty((h, w, 3), dtype=np.uint8)
+    dev_lut, srgb_lut = _raw_lut(contrast)
+    gain = np.float32(2.0 ** float(ev))
+    rows = 256
+    for y0 in range(0, h, rows):
+        x = rgb16[y0:y0 + rows, :, :3].astype(np.float32)
+        x *= np.float32(gain / 65535.0)
+        t = np.sqrt(np.clip(x * np.float32(1.0 / _RAW_LUT_MAX), 0.0, 1.0))
+        t *= np.float32(_RAW_LUT_N)
+        idx = t.astype(np.int32)
+        np.minimum(idx, _RAW_LUT_N - 1, out=idx)
+        frac = t - idx.astype(np.float32)
+        dev = dev_lut[idx] + (dev_lut[idx + 1] - dev_lut[idx]) * frac
+        ylin = (np.float32(0.2126) * dev[..., 0] +
+                np.float32(0.7152) * dev[..., 1] +
+                np.float32(0.0722) * dev[..., 2])
+        dev = ylin[..., None] + (dev - ylin[..., None]) * np.float32(1.10)
+        np.clip(dev, 0.0, 1.0, out=dev)
+        s_idx = (dev * np.float32(4096.0)).astype(np.int32)
+        np.minimum(s_idx, 4096, out=s_idx)
+        enc = srgb_lut[s_idx]
+        v = np.clip((enc - np.float32(0.5)) * np.float32(1.08) + np.float32(0.5), 0.0, 1.0)
+        out[y0:y0 + rows] = np.floor(v * np.float32(255.0) + np.float32(0.5)).astype(np.uint8)
+    return out
+
+
+def _decode_raw_self(path, target=None):
+    """Optional LibRaw/rawpy self-decode with the validated SL3 look."""
+    if not HAS_RAWPY:
+        raise RuntimeError("preview mode 'raw' requires rawpy (pip install rawpy)")
+    # Grid thumbnails (<=1200px) use LibRaw half-size (long edge 4762) which is
+    # ~4x faster. Full-size/large render requests (>1200px, including the
+    # 2048px SL3 calibration comparison) use the full LibRaw decode.
+    half = target is not None and target <= 1200
+    with _rawpy.imread(path) as raw:
+        wb = getattr(raw, "camera_whitebalance", None)
+        wb_ok = wb is not None and len(wb) >= 3 and all(float(x) > 1e-6 for x in wb[:3])
+        rgb16 = raw.postprocess(use_camera_wb=wb_ok, use_auto_wb=False,
+                               no_auto_bright=True, output_bps=16,
+                               gamma=(1.0, 1.0), output_color=_rawpy.ColorSpace.sRGB,
+                               user_flip=0, half_size=half)
+    if rgb16.ndim != 3 or rgb16.shape[2] < 3:
+        raise RuntimeError("rawpy returned an unexpected image layout")
+    ev, contrast = _raw_develop_params(path)
+    rgb = _raw_develop_rgb16(rgb16[..., :3], ev, contrast)
+    return apply_orientation(Image.fromarray(rgb, "RGB"), orientation_for(path))
+
+
 def orientation_for(path):
     """Orientation to apply to any preview of this file.
 
@@ -1035,6 +1161,9 @@ def open_image(path, target=None):
                 return im
             except Exception:
                 pass
+
+    if PREVIEW_MODE == "raw" and os.path.splitext(path)[1].lower() in RAW_EXTS:
+        return _decode_raw_self(path, target)
 
     ext = os.path.splitext(path)[1].lower()
     if ext in DIRECT_EXTS:
