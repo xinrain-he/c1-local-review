@@ -172,6 +172,9 @@ RENDER_REV = "10"
 
 # "cache"  -> prefer Capture One's proxy (adjusted, supports Nikon HE)
 # "embedded" -> always use the JPEG the camera wrote into the RAW
+# This is the module-level default for direct callers only. The CL server entry
+# points set it explicitly: CLI --preview defaults to "embedded" and the GUI
+# always passes "embedded"; --preview cache / set_preview_mode("cache") opt into .cop.
 PREVIEW_MODE = "cache"
 
 
