@@ -600,6 +600,7 @@
     resetZoom();
     renderHud(it);
     loadPhoto(it);
+    preloadNeighbors();
   }
 
   function closeViewer() {
@@ -845,6 +846,60 @@
   };
   stage.addEventListener('pointerup', endPointer);
   stage.addEventListener('pointercancel', endPointer);
+
+  // Swipe navigation uses touch events: mobile browsers cancel the pointer
+  // stream as soon as they think the gesture might be a scroll.
+  let touchSwipe = null;
+  const swipeThreshold = () => Math.max(40, Math.min(120, window.innerWidth * 0.08));
+
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 1 && zoom.scale <= 1) {
+      const t = e.touches[0];
+      touchSwipe = { x: t.clientX, y: t.clientY, t: Date.now(), horizontal: null };
+      clearTimeout(snapTimer);
+      setTransitions(0);
+    } else {
+      touchSwipe = null;
+      dragDx = 0;
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (!touchSwipe || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchSwipe.x;
+    const dy = t.clientY - touchSwipe.y;
+    if (touchSwipe.horizontal === null && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+      touchSwipe.horizontal = Math.abs(dx) > Math.abs(dy);
+    }
+    if (touchSwipe.horizontal) {
+      e.preventDefault();               // don't let the browser page-scroll
+      dragDx = dx * 0.6;                // photo follows the finger
+      applyTransform(dragDx);
+    }
+  }, { passive: false });
+
+  stage.addEventListener('touchend', (e) => {
+    if (!touchSwipe) return;
+    const start = touchSwipe;
+    touchSwipe = null;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const elapsed = Date.now() - start.t;
+    if (elapsed < 1200 && Math.abs(dx) > swipeThreshold() &&
+        Math.abs(dx) > Math.abs(dy) * 1.2) {
+      dragDx = dx * 0.6;
+      if (!step(dx < 0 ? 1 : -1)) snapBack();
+    } else {
+      snapBack();
+    }
+  }, { passive: true });
+
+  stage.addEventListener('touchcancel', () => {
+    touchSwipe = null;
+    snapBack();
+  }, { passive: true });
 
   stage.addEventListener('dblclick', () => {
     setTransitions(0);

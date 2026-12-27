@@ -150,7 +150,7 @@ xcode-select --install        # 只需一次
   - 详细 RAW 兼容性报告与覆盖表：`docs/raw-compatibility-2026-12-21.md` / `.csv`（样本本身不随仓库分发）
   - 复测脚本：`python tools\audit_raw_samples.py --root <样本根目录>`（只读扫描、提取、方向、缩略/大图、ICC、元数据，失败返回非零）
 - 网格 / 全屏 / 双指缩放 / 滚轮缩放 / 双击缩放
-- **触屏手势**：大图放大后单指拖动平移、双指捏合缩放；已取消左右滑动切图和左右方向键/两侧箭头切图，避免观看时误切
+- **触屏手势**：大图**左右滑动切上一张/下一张**；放大后单指拖动平移、双指捏合缩放。左右方向键和两侧箭头切图已取消
 - **曝光辅助**（全屏底部按键）：**亮度**直方图、**RGB** 直方图、**热力图**（按亮度着色的伪彩色，蓝暗红亮）、**高光**警告（亮度 > 250 的区域红色闪烁）；快捷键 `H` / `R` / `T` / `C`
   - 打开**热力图**（`T`）时同步显示颜色—亮度图例，标出 **0 / 64 / 128 / 192 / 255**；标尺与热力图使用同一张 LUT。
     与直方图同时打开时，竖屏上下排列、横屏并排，不遮挡图例或直方图
@@ -203,23 +203,24 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
     `Content-Disposition: attachment`，支持单段 Range 断点续传）；没有该请求头的 `/raw` 请求返回 403。
     高规格版与普通版同包名同签名，只能装其一；**RAW 下载需要服务端 v2.4.9+**。该请求头是可被伪造的客户端能力门，
     不是账号/密码级权限。构建：`android\build-apk.ps1`（普通）或 `android\build-apk.ps1 -Pro`。
-- **v1.5.4 / 服务端 v2.5.0**：跟随中删除当前文件不跳列表（切到剩余最新或保持查看器）；大图取消左右滑动、左右方向键和两侧箭头切图；跟随胶囊仅点亮、不显示「跟随中」；移除手动旋转（含旧旋转记录），只按拍摄 EXIF 方向
+- **v1.5.4 / 服务端 v2.5.0**：跟随中删除当前文件不跳列表（切到剩余最新或保持查看器）；跟随胶囊仅点亮、不显示「跟随中」；移除手动旋转（含旧旋转记录），只按拍摄 EXIF 方向
+- **v1.5.5 / 服务端 v2.5.1**：纠正上一版误取消的左右滑动——**触摸左右滑动切图恢复**；左右方向键与两侧箭头仍取消
 - 程序显示名统一为 **CL Review（Capture Local Review）**；内部包名 `com.c1review`、
   API 标识 `c1-local-review`、数据目录 `~/.c1-local-review` 等保持不变，旧版设置与 APK 可继续覆盖升级
 - v1.3.0 起按系统状态栏 / 导航栏真实安全区留白（全面屏顶部不再压状态栏，底部按键不会再被导航条挡住）；
   查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随），
   暗色半透明底在亮画面上也清晰可辨
 
-## 鸿蒙客户端（ArkUI + ArkWeb，v2.5.0）
+## 鸿蒙客户端（ArkUI + ArkWeb，v2.5.1）
 
 独立工程在 [`harmony/`](harmony/)，`bundleName` 为 **`com.CLReview.hmos`**，复用同一份 `static/` 界面（构建时打进 rawfile）。
 
-- **普通版** `dist/CLReview-Harmony-v2.5.0-unsigned.hap`（CL Review）：只读，图片不可下载/保存
+- **普通版** `dist/CLReview-Harmony-v2.5.1-unsigned.hap`（CL Review）：只读，图片不可下载/保存
 - 按用户决定，鸿蒙不做 Pro 版（Android Pro 版保留，见上文）
 - 原生 ArkUI 连接页填写 IP/端口；连接后 ArkWeb 用 `loadData` + 服务端 origin 加载内联的打包界面，不依赖服务端静态页面版本
 - `network_config.json` 放行 ArkWeb / Network Kit 明文 HTTP；ArkWeb 禁止长按菜单、不缓存图片；共享 `static` 的禁保存逻辑同样生效
 - 默认产出 **unsigned HAP**；本机有发布证书/Profile 时 `-Signed` 产出 **signed HAP**，详见 [harmony/README.md](harmony/README.md)
-- AGC 上传用 **Release App Pack 必须签 `.app` 容器**：`dist/CLReview-Harmony-v<版本>-release-signed.app`（`harmony\build-app.ps1 -Signed`；未签名 `.app` 会被 AGC 判 991）。2.4.9 包已在 AGC `仅测试` 验证合法性 `已达标`；2.5.0 新 signed 包待上传/自检。应用身份固定 `com.CLReview.hmos`，包文件名跟随项目 `CLReview` 与 `version.py` 版本
+- AGC 上传用 **Release App Pack 必须签 `.app` 容器**：`dist/CLReview-Harmony-v<版本>-release-signed.app`（`harmony\build-app.ps1 -Signed`；未签名 `.app` 会被 AGC 判 991）。2.4.9 包已在 AGC `仅测试` 验证合法性 `已达标`；2.5.1 新 signed 包待上传/自检。应用身份固定 `com.CLReview.hmos`，包文件名跟随项目 `CLReview` 与 `version.py` 版本
 - 另配有正式 **1024 分层图标**和 AGC 用 1024 / 216 图标（`harmony/agc-assets/`，预览 `harmony/icon-preview.png`）；本机已有华为发布证书/发布 Profile，签名材料在本地 `harmony/signing/`（已 gitignore）
 - 当前尚未接真机测试；连接页仅手动 IP/端口，还没有 Android 版的局域网自动扫描
 
