@@ -58,7 +58,7 @@ def compare_one(ref_path, ours_path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--samples", default=r"D:\Desktop\test\SL3")
+    ap.add_argument("--samples", default=r"D:\Desktop\test\SL3\1")
     ap.add_argument("--out", default=str(PROJ / ".tmp" / "sl3-raw-output"))
     ap.add_argument("--max-side", type=int, default=2048)
     ap.add_argument("--quality", type=int, default=95)

@@ -101,8 +101,8 @@ def c1_jpg_meta(path: Path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--samples", default=r"D:\Desktop\test\SL3",
-                    help="read-only folder containing the SL3 DNGs and CaptureOne/C1 JPGs")
+    ap.add_argument("--samples", default=r"D:\Desktop\test\SL3\1",
+                    help="read-only old-9 SL3 folder containing the DNGs and C1 JPGs")
     ap.add_argument("--work-dir", default=None,
                     help="optional folder for the isolated DNG copies (default: a temp folder)")
     ap.add_argument("--report", default=None, help="write detailed JSON here")
