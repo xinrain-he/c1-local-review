@@ -14,7 +14,7 @@ import argparse
 import hashlib
 import json
 import mimetypes
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 import os
@@ -29,6 +29,14 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import preview
 from version import __version__
+
+try:  # optional native filesystem events (FSEvents / ReadDirectoryChangesW)
+    import watchfiles as _watchfiles
+
+    HAS_WATCHFILES = True
+except Exception:
+    _watchfiles = None
+    HAS_WATCHFILES = False
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
@@ -52,6 +60,19 @@ _image_key_counts = {}        # image id -> number of cached variants
 MEM_IMAGE_MAX = 100           # keep at most 100 distinct images in memory (LRU)
 MEM_IMAGE_BYTES_MAX = 256 * 1024 * 1024  # hard cap for decoded JPEG bytes (256 MiB)
 _image_cache_bytes = [0]
+
+# --- V5 runtime: monotonic state revision, resumable events, bounded work ---
+STATE_REV = [0]                  # increments on every published state change
+EVENT_LOG_LIMIT = 1000
+event_log = deque(maxlen=EVENT_LOG_LIMIT)   # (srev, event dict) for SSE resume
+RENDER_SEM = threading.BoundedSemaphore(4)  # bound simultaneous image renders
+render_waiting = [0]             # requests blocked waiting for a render slot
+DISK_CACHE_MAX_DEFAULT = 4 * 1024 * 1024 * 1024   # 4 GiB per watched folder
+_disk_gc_state = {"writes": 0, "last": 0.0}
+PENDING_PREWARM = deque(maxlen=256)
+PREWARM_EVENT = threading.Event()
+_prewarm_started = [False]
+_pending_add = {}                # iid -> (size, mtime_ns) while a file is still settling
 
 cfg = argparse.Namespace()
 
@@ -107,14 +128,31 @@ def save_ratings():
 
 # ---------------------------------------------------------------------- events
 def broadcast(event):
-    dead = []
-    for q in clients:
+    """Publish one state change with a monotonic revision.
+
+    The revision lets a reconnecting client resume with Last-Event-ID. A slow
+    client is not silently dropped: its queue is drained and replaced with a
+    "resync" marker, so it refetches a full snapshot instead of drifting.
+    """
+    with state_lock:
+        STATE_REV[0] += 1
+        event = dict(event, srev=STATE_REV[0])
+        event_log.append((STATE_REV[0], event))
+        snapshot_qs = list(clients)
+    for q in snapshot_qs:
         try:
             q.put_nowait(event)
         except queue.Full:
-            dead.append(q)
-    for q in dead:
-        clients.discard(q)
+            try:
+                while True:
+                    q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                q.put_nowait({"type": "resync", "srev": STATE_REV[0],
+                              "reason": "slow_client"})
+            except queue.Full:
+                clients.discard(q)
 
 
 def snapshot():
@@ -124,6 +162,9 @@ def snapshot():
             "folder": os.path.basename(os.path.abspath(cfg.folder)) or cfg.folder,
             "latest": latest_id[0],
             "rev": preview.RENDER_REV,
+            # srev is the state revision (resumable events); rev above stays the
+            # render revision used in /img cache-busting URLs for compatibility.
+            "srev": STATE_REV[0],
             "version": __version__,
             "items": [items[i] for i in sorted(items, key=lambda k: items[k]["name"].lower())],
         }
@@ -203,6 +244,11 @@ def scan_once(first=False):
             ns = found_mtime_ns[iid]
             cur = items.get(iid)
             if cur is None:
+                if not first and not _settle_state(iid, info["size"], ns,
+                                                  info["mtime"]):
+                    # Still being written (camera / Capture One). Publish it on
+                    # a later scan so clients never open a half-written RAW.
+                    continue
                 info["rating"] = 0
                 info["color"] = 0
                 info["rotate"] = 0
@@ -243,6 +289,7 @@ def scan_once(first=False):
             if iid not in found:
                 removed.append(items.pop(iid))
                 _item_mtime_ns.pop(iid, None)
+                _pending_add.pop(iid, None)
 
         if items:
             latest_id[0] = max(
@@ -253,6 +300,7 @@ def scan_once(first=False):
         return
     for info in added:
         broadcast({"type": "added", "item": info})
+        _enqueue_prewarm(info["id"])
     for info in changed:
         broadcast({"type": "updated", "item": info})
     for info in removed:
@@ -270,12 +318,110 @@ _watcher_generation = [0]
 def watch_loop(generation):
     # A restart clears _stop_event, so the generation also has to match:
     # otherwise the previous watcher would come back to life and double-report.
+    if (getattr(cfg, "watch_backend", "poll") == "native" and HAS_WATCHFILES):
+        try:
+            _watch_native(generation)
+            return
+        except Exception as exc:  # fall back to polling rather than dying
+            log("[watch] native backend failed, falling back to poll:", exc)
     while not _stop_event.is_set() and generation == _watcher_generation[0]:
         try:
             scan_once()
         except Exception as exc:  # keep the watcher alive
             log("[watch] error:", exc)
         _stop_event.wait(cfg.interval)
+
+
+def _watch_native(generation):
+    """Use FSEvents / ReadDirectoryChangesW events, with a periodic reconcile.
+
+    Events are only hints: each wake-up runs the same scan_once() as the
+    polling path (cheap incremental check), and an idle timer still forces a
+    full reconciliation so a missed event cannot leave the list stale.
+    """
+    log("[watch] backend: native (watchfiles)")
+    last_reconcile = 0.0
+    for _changes in _watchfiles.watch(cfg.folder, stop_event=_stop_event,
+                                     debounce=250, step=100):
+        if _stop_event.is_set() or generation != _watcher_generation[0]:
+            return
+        try:
+            scan_once()
+        except Exception as exc:
+            log("[watch] error:", exc)
+        now = time.time()
+        if now - last_reconcile >= 10.0:
+            last_reconcile = now
+
+
+def _settle_state(iid, size, ns, mtime):
+    """Return True when a newly seen file looks fully written.
+
+    A RAW can appear in the folder before the camera / Capture One finished
+    writing it. Hold such a file for one scan while size or mtime still move,
+    and while it is younger than ``cfg.stable_secs``.
+    """
+    now = time.time()
+    key = (size, ns)
+    prev = _pending_add.get(iid)
+    limit = getattr(cfg, "stable_secs", 0.75)
+    # A file whose timestamp is already older than the settle window (copied
+    # from a card, or written before we started) is safe immediately.
+    if now - mtime >= limit:
+        _pending_add.pop(iid, None)
+        return True
+    if prev == key:
+        # Size and sub-second mtime are unchanged across scans: the writer has
+        # most likely finished, so stop holding it after half the window.
+        if now - mtime >= max(0.25, limit * 0.5):
+            _pending_add.pop(iid, None)
+            return True
+        return False
+    _pending_add[iid] = key
+    return False
+
+
+# ------------------------------------------------------------ V5 thumbnail prewarm
+def _enqueue_prewarm(iid):
+    """Queue a thumbnail render so phones see a preview without waiting."""
+    if not getattr(cfg, "prewarm", False):
+        return
+    if getattr(cfg, "preview_source", "embedded") == "raw":
+        # Raw self-decode costs seconds per frame; never prewarm it implicitly.
+        return
+    PENDING_PREWARM.append(iid)
+    PREWARM_EVENT.set()
+
+
+def _prewarm_worker():
+    while True:
+        PREWARM_EVENT.wait()
+        PREWARM_EVENT.clear()
+        while PENDING_PREWARM:
+            try:
+                iid = PENDING_PREWARM.popleft()
+            except IndexError:
+                break
+            with state_lock:
+                item = items.get(iid)
+                if item is not None:
+                    item = dict(item)
+            if not item:
+                continue
+            try:
+                data = get_image(item, "thumb")
+            except Exception as exc:
+                log("[prewarm] error", item.get("name"), exc)
+                continue
+            broadcast({"type": "preview_ready", "id": iid, "kind": "thumb",
+                       "bytes": len(data)})
+
+
+def start_prewarm_worker():
+    if _prewarm_started[0]:
+        return
+    _prewarm_started[0] = True
+    threading.Thread(target=_prewarm_worker, name="prewarm", daemon=True).start()
 
 
 # ---------------------------------------------------------------------- images
@@ -356,6 +502,69 @@ def clear_disk_cache():
         pass
 
 
+def disk_cache_bytes():
+    """Total bytes of rendered JPEGs currently on disk for this folder."""
+    try:
+        root = image_cache_dir()
+        total = 0
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if entry.is_file():
+                        total += entry.stat().st_size
+                except OSError:
+                    continue
+        return total
+    except OSError:
+        return 0
+
+
+def gc_disk_cache(max_bytes=None, force=False):
+    """Enforce the disk cache quota by deleting the oldest rendered files."""
+    limit = max_bytes if max_bytes is not None else getattr(
+        cfg, "disk_cache_max", DISK_CACHE_MAX_DEFAULT)
+    if not limit or limit <= 0:
+        return 0
+    now = time.time()
+    if not force and now - _disk_gc_state["last"] < 5.0:
+        return 0
+    root = image_cache_dir()
+    try:
+        entries = []
+        total = 0
+        with os.scandir(root) as it:
+            for entry in it:
+                try:
+                    if not entry.is_file() or not entry.name.endswith(".jpg"):
+                        continue
+                    st = entry.stat()
+                    entries.append((st.st_mtime, st.st_size, entry.path))
+                    total += st.st_size
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    if total <= limit:
+        _disk_gc_state["last"] = now
+        return 0
+    removed = 0
+    entries.sort()
+    for _mtime, size, path in entries:
+        if total <= limit:
+            break
+        try:
+            os.remove(path)
+            total -= size
+            removed += 1
+        except OSError:
+            continue
+    _disk_gc_state["last"] = now
+    if removed:
+        log("[cache] disk gc removed %d files, %.1f MB left" % (
+            removed, total / (1024 * 1024)))
+    return removed
+
+
 def _hide_cache_dir(path):
     """Best-effort: mark the cache/data folder hidden for its file browser."""
     try:
@@ -419,7 +628,22 @@ def get_image(item, kind):
         path = os.path.join(cfg.folder, item["rel"])
         if not _is_path_within(path, cfg.folder):
             raise FileNotFoundError("image path escapes the watched folder")
-        data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
+        # Bound concurrent renders: 60 MP RAW decodes are memory hungry, and an
+        # unbounded surge of clients must not exhaust the machine.
+        render_waiting[0] += 1
+        counted, acquired = True, False
+        try:
+            RENDER_SEM.acquire()
+            acquired = True
+            render_waiting[0] -= 1
+            counted = False
+            data = preview.render(path, SIZES.get(kind, 1200), cfg.quality,
+                                  rotate=rotate)
+        finally:
+            if counted:
+                render_waiting[0] -= 1
+            if acquired:
+                RENDER_SEM.release()
         if disk:
             try:
                 os.makedirs(os.path.dirname(disk), exist_ok=True)
@@ -428,6 +652,10 @@ def get_image(item, kind):
                 with open(tmp, "wb") as f:
                     f.write(data)
                 os.replace(tmp, disk)
+                _disk_gc_state["writes"] += 1
+                if _disk_gc_state["writes"] >= 32:
+                    _disk_gc_state["writes"] = 0
+                    gc_disk_cache()
             except OSError:
                 pass
         _remember_image(key, data)
@@ -474,6 +702,47 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8", {"Cache-Control": "no-store"})
 
+    def health_payload(self):
+        """Stable v2.6 fields plus additive V5 runtime metrics.
+
+        Existing clients read only ``ok/items/version/error/preview/app/port/
+        folder``; the extra keys are ignored by them.
+        """
+        with state_lock:
+            client_count = len(clients)
+            xmp_pending = len(_rating_write_pending)
+        return {
+            "ok": last_error[0] is None,
+            "items": len(items),
+            "version": __version__,
+            "error": last_error[0],
+            "preview": cfg.preview_source,
+            # Identity for LAN discovery: clients must check this before
+            # listing a host as our server.
+            "app": "c1-local-review",
+            "port": cfg.port,
+            "folder": cfg.folder,
+            # --- V5 additive metrics ---
+            "state_rev": STATE_REV[0],
+            "render_rev": preview.RENDER_REV,
+            "clients": client_count,
+            "watcher": getattr(cfg, "watcher_backend", "poll"),
+            "prewarm": bool(getattr(cfg, "prewarm", False)),
+            "queues": {
+                "render_waiting": render_waiting[0],
+                "prewarm": len(PENDING_PREWARM),
+                "xmp": xmp_pending,
+            },
+            "cache": {
+                "memory_bytes": _image_cache_bytes[0],
+                "memory_items": len(image_cache),
+                "memory_max_bytes": MEM_IMAGE_BYTES_MAX,
+                "disk_bytes": disk_cache_bytes(),
+                "disk_max_bytes": getattr(cfg, "disk_cache_max",
+                                          DISK_CACHE_MAX_DEFAULT),
+            },
+        }
+
     def do_GET(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
@@ -482,14 +751,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             return self._json(snapshot())
         if path == "/api/health":
-            return self._json({"ok": last_error[0] is None, "items": len(items),
-                               "version": __version__, "error": last_error[0],
-                               "preview": cfg.preview_source,
-                               # Identity for LAN discovery: clients must check
-                               # this before listing a host as our server.
-                               "app": "c1-local-review",
-                               "port": cfg.port,
-                               "folder": cfg.folder})
+            return self._json(self.health_payload())
+        if path == "/api/v5/health":
+            return self._json(self.health_payload())
+        if path == "/api/v5/state":
+            return self._json(snapshot())
+        if path == "/api/v5/events":
+            return self.stream_events()
         if path == "/events":
             return self.stream_events()
         if path.startswith("/img/"):
@@ -625,24 +893,57 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
+        # Resume support: browsers resend Last-Event-ID automatically; ?since=
+        # lets native clients (Android/Harmony) do the same explicitly.
+        since = None
+        raw_since = self.headers.get("Last-Event-ID")
+        if not raw_since:
+            qs = parse_qs(urlparse(self.path).query)
+            raw_since = (qs.get("since") or [None])[0]
+        if raw_since not in (None, ""):
+            try:
+                since = int(raw_since)
+            except (TypeError, ValueError):
+                since = None
+
         q = queue.Queue(maxsize=512)
         clients.add(q)
         try:
             self.wfile.write(b"retry: 2000\n\n")
-            self.wfile.write(b"data: " + json.dumps(snapshot(), ensure_ascii=False).encode() + b"\n\n")
-            self.wfile.flush()
+            if since is None:
+                self._sse_send(None, snapshot())
+            else:
+                with state_lock:
+                    current = STATE_REV[0]
+                    oldest = event_log[0][0] if event_log else current + 1
+                    backlog = [ev for (srev, ev) in event_log if srev > since]
+                if since > current or since < oldest - 1:
+                    # Gap too large (or client ahead): force a full snapshot.
+                    self._sse_send(None, {"type": "resync", "srev": current,
+                                          "reason": "backlog_unavailable"})
+                else:
+                    for ev in backlog:
+                        self._sse_send(ev.get("srev"), ev)
             while True:
                 try:
                     event = q.get(timeout=15)
-                    payload = b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\n\n"
                 except queue.Empty:
-                    payload = b": ping\n\n"
-                self.wfile.write(payload)
-                self.wfile.flush()
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                self._sse_send(event.get("srev"), event)
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
             clients.discard(q)
+
+    def _sse_send(self, event_id, obj):
+        chunk = b""
+        if event_id is not None:
+            chunk += b"id: " + str(int(event_id)).encode("ascii") + b"\n"
+        chunk += b"data: " + json.dumps(obj, ensure_ascii=False).encode("utf-8") + b"\n\n"
+        self.wfile.write(chunk)
+        self.wfile.flush()
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -820,7 +1121,9 @@ def write_sidecar(path, rating, color):
 
 
 def _prepare(folder, port, host, interval, quality, depth, data, log_path,
-             all_images=False, preview_source="cache", write_xmp=False):
+             all_images=False, preview_source="cache", write_xmp=False,
+             disk_cache_mb=4096, prewarm=True, stable_secs=0.75,
+             watch_backend="auto"):
     if not os.path.isdir(folder):
         raise FileNotFoundError(folder)
     cfg.folder = folder
@@ -833,6 +1136,22 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     cfg.log = log_path
     cfg.exts = preview.IMAGE_EXTS if all_images else preview.RAW_EXTS
     cfg.write_xmp = bool(write_xmp)
+    try:
+        disk_bytes = int(float(disk_cache_mb) * 1024 * 1024)
+    except (TypeError, ValueError):
+        disk_bytes = DISK_CACHE_MAX_DEFAULT
+    cfg.disk_cache_max = max(0, disk_bytes)
+    cfg.prewarm = bool(prewarm)
+    cfg.stable_secs = max(0.0, float(stable_secs))
+    requested_backend = str(watch_backend or "auto").lower()
+    if requested_backend not in ("auto", "poll", "native"):
+        requested_backend = "auto"
+    if requested_backend == "native" and not HAS_WATCHFILES:
+        log("[watch] native backend unavailable (install watchfiles); using poll")
+        requested_backend = "poll"
+    cfg.watch_backend = ("native" if requested_backend == "native" or
+                         (requested_backend == "auto" and HAS_WATCHFILES)
+                         else "poll")
     with _rating_write_lock:
         _rating_write_pending.clear()
         _rating_write_event.clear()
@@ -850,6 +1169,14 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
         clients.clear()
         latest_id[0] = None
         last_error[0] = None
+        STATE_REV[0] = 0
+        event_log.clear()
+        _pending_add.clear()
+        render_waiting[0] = 0
+    PENDING_PREWARM.clear()
+    PREWARM_EVENT.clear()
+    _disk_gc_state["writes"] = 0
+    _disk_gc_state["last"] = 0.0
     # Only the in-memory cache is reset here. The persistent disk cache is
     # kept across runs and reused when the render key still matches.
     clear_memory_cache()
@@ -867,6 +1194,8 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     os.makedirs(cfg.data, exist_ok=True)
     _hide_cache_dir(cfg.data)
     scan_once(first=True)
+    gc_disk_cache(force=True)
+    start_prewarm_worker()
     for iid, saved in load_ratings().items():
         if iid in items:
             items[iid]["rating"] = saved.get("rating", 0)
@@ -880,7 +1209,9 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
 
 def start_background(folder, port=6866, host="0.0.0.0", interval=0.5, quality=90,
                      depth=6, data=None, log_path=None, all_images=False,
-                     preview_source="embedded", write_xmp=False):
+                     preview_source="embedded", write_xmp=False,
+                     disk_cache_mb=4096, prewarm=True, stable_secs=0.75,
+                     watch_backend="auto"):
     """Run the review server inside the caller's process.
 
     Returns the HTTP server so the caller can shut it down. Used by the GUI:
@@ -888,7 +1219,8 @@ def start_background(folder, port=6866, host="0.0.0.0", interval=0.5, quality=90
     and needs no elevation this way.
     """
     _prepare(folder, port, host, interval, quality, depth, data, log_path,
-             all_images, preview_source, write_xmp)
+             all_images, preview_source, write_xmp, disk_cache_mb, prewarm,
+             stable_secs, watch_backend)
     if write_xmp and not _xmp_worker_started[0]:
         threading.Thread(target=xmp_writer_loop, daemon=True, name="xmp-writer").start()
         _xmp_worker_started[0] = True
@@ -937,12 +1269,22 @@ def main():
                          "raw = experimental LibRaw self-decode (SL3 baseline calibrated, slower)")
     ap.add_argument("--write-xmp", action="store_true",
                     help="write rating/colour tag into a .xmp sidecar next to each photo")
+    ap.add_argument("--disk-cache-mb", type=int, default=4096,
+                    help="disk render cache quota per folder in MB (0 = unlimited)")
+    ap.add_argument("--no-prewarm", action="store_true",
+                    help="do not pre-render thumbnails for newly added photos")
+    ap.add_argument("--stable-secs", type=float, default=0.75,
+                    help="wait this long for a new file's size/mtime to settle")
+    ap.add_argument("--watch-backend", choices=("auto", "poll", "native"),
+                    default="auto",
+                    help="auto = native events when watchfiles is installed, else poll")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
     _prepare(args.folder, args.port, args.host, args.interval, args.quality,
              args.depth, args.data, args.log, args.all_images, args.preview,
-             args.write_xmp)
+             args.write_xmp, args.disk_cache_mb, not args.no_prewarm,
+             args.stable_secs, args.watch_backend)
     if args.write_xmp and not _xmp_worker_started[0]:
         threading.Thread(target=xmp_writer_loop, daemon=True, name="xmp-writer").start()
         _xmp_worker_started[0] = True

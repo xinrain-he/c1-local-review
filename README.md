@@ -4,7 +4,7 @@ Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Captur
 
 解决的是 Capture Pilot 网页版"刷新慢"的问题：慢的根源是它每张图都让 Capture One 现场渲染全尺寸 JPEG，还带 `timestamp` 破缓存、用 base64 传输。这个服务把这三件事全部绕开。
 
-> **V4.0.0 测试版（2026-12-31）**：在 V3 Phase 0 硬化（路径边界 / POST 64KiB / 256MiB 内存缓存 / 完整缓存键）之上，新增选片评价与可选的 Capture One XMP sidecar 同步。默认仍是 embedded、XMP 写入仍默认关闭；不改 RAW/ICC/EXIF 输出。详见 [docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md) 与 [docs/selection-xmp.md](docs/selection-xmp.md)；后续路线见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+> **V5.0.0 测试版（2027-01-01）**：在 V3 Phase 0 硬化与 V4 选片/XMP 之上，落地 V5 服务端运行时：状态修订号 `srev`、SSE `Last-Event-ID` 断线续传与 `resync`、渲染并发上限（4）与排队计数、原生文件事件（需 `pip install watchfiles`，否则自动回退轮询）、新图落盘稳定判定（`--stable-secs`）、缩略图后台预热、磁盘缓存配额与孤儿回收、`/api/health` 运行指标。默认仍是 embedded、XMP 写入默认关闭；不改 RAW/ICC/EXIF 输出。见 [docs/V5-blueprint.md](docs/V5-blueprint.md)、[docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md)。
 
 ## 快速开始
 
@@ -95,13 +95,13 @@ xcode-select --install        # 只需一次
 ./build-macos.sh
 ```
 
-脚本会建虚拟环境、装 `requirements.txt`（含 v2.6.0+ 的 rawpy/LibRaw）、PyInstaller，并收集 `rawpy`，产出
+脚本会建虚拟环境、装 `requirements.txt`（含 rawpy/LibRaw）、PyInstaller，并收集 `rawpy`，产出
 `dist/CLReview-v<版本>.app` 和 `dist/CLReview-v<版本>-macos-arm64.zip`。
 
 服务端-only（不打开 GUI）在 macOS 上的 raw 自解码入口：
 
 ```bash
-dist/CLReview-v4.0.0.app/Contents/MacOS/CLReview-v4.0.0 --serve \
+dist/CLReview-v5.0.0.app/Contents/MacOS/CLReview-v5.0.0 --serve \
   --folder "/Volumes/Photos/拍摄目录" --preview raw
 ```
 默认仍是 `embedded`（机内嵌 JPEG）；`--preview raw` 是可选 SL3 专项 LibRaw/rawpy 自解码（约 14s/60MP）。
@@ -128,7 +128,7 @@ dist/CLReview-v4.0.0.app/Contents/MacOS/CLReview-v4.0.0 --serve \
 GUI 固定 `embedded`；CLI `--preview` 默认 `embedded`。另有一个**显式开启的实验性 RAW 自解码**：
 
 ```powershell
-CLReview-v4.0.0.exe --serve --folder "D:\拍摄目录" --preview raw
+CLReview-v5.0.0.exe --serve --folder "D:\拍摄目录" --preview raw
 ```
 
 `--preview raw` 走 rawpy 0.28.0 / LibRaw 0.22.2 线性 16 位解码（相机 WB、`no_auto_bright=1`、`gamma=(1,1)`、sRGB），
@@ -236,11 +236,11 @@ v1.4.0 起打开时由原生直接构造完整页面（内联 CSS/JS）并通过
   查看器功能键分两组居中排列：曝光分析（亮度 / RGB / 热力图）+ 浏览（跟随），
   暗色半透明底在亮画面上也清晰可辨
 
-## 鸿蒙客户端（ArkUI + ArkWeb，v2.6.0）
+## 鸿蒙客户端（ArkUI + ArkWeb，v5.0.0）
 
 独立工程在 [`harmony/`](harmony/)，`bundleName` 为 **`com.CLReview.hmos`**，复用同一份 `static/` 界面（构建时打进 rawfile）。
 
-- **普通版** `dist/CLReview-Harmony-v2.6.0-unsigned.hap`（CL Review）：只读，图片不可下载/保存
+- **普通版** `dist/CLReview-Harmony-v5.0.0-unsigned.hap`（CL Review）：只读，图片不可下载/保存
 - 按用户决定，鸿蒙不做 Pro 版（Android Pro 版保留，见上文）
 - 原生 ArkUI 连接页填写 IP/端口；连接后 ArkWeb 用 `loadData` + 服务端 origin 加载内联的打包界面，不依赖服务端静态页面版本
 - `network_config.json` 放行 ArkWeb / Network Kit 明文 HTTP；ArkWeb 禁止长按菜单、不缓存图片；共享 `static` 的禁保存逻辑同样生效
@@ -397,7 +397,8 @@ cd c1-local-review\tools
 
 - `python -m unittest discover -s tests -v`：当前 16 tests（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、XMP writer、选片 API 与 XMP 队列竞态。
 - 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键各维度、子秒 mtime 变化、POST 64KiB 精确边界与 413、评分/色标取值校验、XMP 可选项、保留既有 XMP 属性。
-- Stage 1–5 的并发队列、SSE 独立锁、原生目录监听、安全模型等仍未实现；升级路线与兼容门槛见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+- V5.0 服务端运行时已落地：渲染并发上限与排队计数、单写者状态修订号 `srev`、SSE `Last-Event-ID` 续传与慢客户端 `resync`、文件落盘稳定判定、缩略图后台预热、磁盘缓存配额/孤儿回收、可选原生文件事件（`pip install watchfiles`）、`/api/health` 运行指标。
+- 仍未做：设备配对/令牌安全模型、多设备主持人角色、EXIF 面板与筛选 UI、Android/Harmony 原生 V5 客户端改动（当前客户端继续走兼容模式）。路线见 [docs/V5-blueprint.md](docs/V5-blueprint.md) 与 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
 
 ## 许可证
 
