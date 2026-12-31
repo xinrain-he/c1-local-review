@@ -1,7 +1,7 @@
 # CL Review · HarmonyOS 客户端（普通版）
 
 ArkUI + ArkWeb 的鸿蒙客户端，复用服务端同一份 `static/` 界面（构建时打进 HAP 的 rawfile）。
-`bundleName` 为 **`com.CLReview.hmos`**，版本跟随 `version.py`（当前 2.6.0）。
+`bundleName` 为 **`com.CLReview.hmos`**，版本跟随 `version.py`（当前 3.0.0）。
 按 2026-12-26 用户决定：**鸿蒙只做普通版，不做 Pro 版**（Android Pro 版保留）。
 
 ## 能力
