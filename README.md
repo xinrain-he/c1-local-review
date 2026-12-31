@@ -393,12 +393,30 @@ cd c1-local-review\tools
 - 不直接写 Capture One Catalog；「XMP已写入」只表示 sidecar 落盘成功，不代表 Capture One 已读取。
 - 详细实现与风险见 [docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md)；V3 的 Phase 0 硬化仍在，回归汇总 [docs/v3-phase0-test-notes.md](docs/v3-phase0-test-notes.md)。
 
+## V5 服务端运行时与客户端（5.0.0-alpha1）
+
+**兼容策略**：V2/V3/V4 客户端与新版共用同一套 `/api/state`、`/events`、`/img`、`/raw`、`/api/meta`；所有新字段只增不改，默认预览仍是 `embedded`。旧客户端无需升级即可连接 V5 服务端。
+
+- **状态修订号 `srev`**：每次 added / updated / removed / latest 都递增；`/api/state` 与 `/events` 快照都带 `srev`。
+- **SSE 断线续传**：事件带 `id: <srev>`；浏览器自动带 `Last-Event-ID`，原生客户端可用 `/events?since=<srev>`。服务端从事件环形缓冲补发；缺口过大或慢客户端会收到 `resync`，客户端改拉全量快照。
+- **有界渲染**：最多 4 个并发 RAW/JPEG 渲染，其余排队；`/api/v5/health` 的 `queues.render_waiting` 可观测。
+- **文件落盘稳定判定**：新文件在 `--stable-secs`（默认 0.75s）内仍可能被写入时不发布，避免客户端打开半成品 RAW。
+- **缩略图预热**：新照片加入后后台先生成 360px 缩略图（`--no-prewarm` 可关闭；`raw` 模式不预热）。
+- **磁盘缓存配额**：默认每目录 4 GiB（`--disk-cache-mb`，0 为不限），超出按最旧文件回收；内存仍是 100 张 + 256 MiB。
+- **原生文件事件**：安装 `watchfiles` 后自动使用 FSEvents / ReadDirectoryChangesW（`--watch-backend auto|native|poll`），失败自动回退轮询。
+- **新接口**：`/api/v5/health`、`/api/v5/state`、`/api/v5/events`（旧 `/api/health` 也扩展了同样的运行指标）。
+- **客户端（网页 / Android WebView / 鸿蒙 ArkWeb 共用）**：新增筛选条（星级阈值 + 颜色标签）、卡片星级/色标徽章、EXIF 信息抽屉、慢客户端自动 `resync`。V2 的 `/api/meta` 选片协议不变，V4 的 XMP 队列继续工作。
+- **安全模型不变**：仍按旧版 LAN 行为，不引入配对/令牌；RAW 原图仍走 Pro 头检查。V5 明确不把 `X-Review-Pro` 头当认证。
+
+本版为 **alpha1**：接口与指标可用，但尚未做 1000 张目录 / 多客户端长时间压测；`docs/V5-blueprint.md` 的 M2–M5 仍在后续。
+
 ## 测试与兼容回归
 
-- `python -m unittest discover -s tests -v`：当前 16 tests（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、XMP writer、选片 API 与 XMP 队列竞态。
+- `python -m unittest discover -s tests -v`：当前 **22 tests**（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、V4 选片/XMP、V5 修订号/SSE 续传/稳定判定/磁盘配额。
 - 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键各维度、子秒 mtime 变化、POST 64KiB 精确边界与 413、评分/色标取值校验、XMP 可选项、保留既有 XMP 属性。
 - V5.0 服务端运行时已落地：渲染并发上限与排队计数、单写者状态修订号 `srev`、SSE `Last-Event-ID` 续传与慢客户端 `resync`、文件落盘稳定判定、缩略图后台预热、磁盘缓存配额/孤儿回收、可选原生文件事件（`pip install watchfiles`）、`/api/health` 运行指标。
-- 仍未做：设备配对/令牌安全模型、多设备主持人角色、EXIF 面板与筛选 UI、Android/Harmony 原生 V5 客户端改动（当前客户端继续走兼容模式）。路线见 [docs/V5-blueprint.md](docs/V5-blueprint.md) 与 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+- 已用无头浏览器实测：3 张样本 → 选中 5★/绿色 → 卡片徽章 `★★★★★` + 色点 → 「★5」筛选 1 张、计数 `1 / 3 张` → 「全部」恢复 3 张；EXIF 抽屉可打开/关闭。
+- 仍未做：设备配对/令牌安全模型（按用户要求不做）、多设备主持人角色、1000 张/多客户端压测、Android/Harmony 独立 V5 包（当前共用网页 UI，走兼容模式）。路线见 [docs/V5-blueprint.md](docs/V5-blueprint.md)。
 
 ## 许可证
 

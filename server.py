@@ -318,7 +318,7 @@ _watcher_generation = [0]
 def watch_loop(generation):
     # A restart clears _stop_event, so the generation also has to match:
     # otherwise the previous watcher would come back to life and double-report.
-    if (getattr(cfg, "watch_backend", "poll") == "native" and HAS_WATCHFILES):
+    if getattr(cfg, "watcher_backend", "poll") == "native" and HAS_WATCHFILES:
         try:
             _watch_native(generation)
             return
@@ -340,7 +340,6 @@ def _watch_native(generation):
     full reconciliation so a missed event cannot leave the list stale.
     """
     log("[watch] backend: native (watchfiles)")
-    last_reconcile = 0.0
     for _changes in _watchfiles.watch(cfg.folder, stop_event=_stop_event,
                                      debounce=250, step=100):
         if _stop_event.is_set() or generation != _watcher_generation[0]:
@@ -349,9 +348,6 @@ def _watch_native(generation):
             scan_once()
         except Exception as exc:
             log("[watch] error:", exc)
-        now = time.time()
-        if now - last_reconcile >= 10.0:
-            last_reconcile = now
 
 
 def _settle_state(iid, size, ns, mtime):
@@ -1149,9 +1145,9 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     if requested_backend == "native" and not HAS_WATCHFILES:
         log("[watch] native backend unavailable (install watchfiles); using poll")
         requested_backend = "poll"
-    cfg.watch_backend = ("native" if requested_backend == "native" or
-                         (requested_backend == "auto" and HAS_WATCHFILES)
-                         else "poll")
+    cfg.watcher_backend = ("native" if requested_backend == "native" or
+                           (requested_backend == "auto" and HAS_WATCHFILES)
+                           else "poll")
     with _rating_write_lock:
         _rating_write_pending.clear()
         _rating_write_event.clear()

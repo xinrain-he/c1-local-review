@@ -27,11 +27,14 @@
     cards: new Map(),
     sort: 'name',
     follow: false,
+    filterRating: 0,     // show items with rating >= this (0 = all)
+    filterColor: -1,     // -1 = any, 0 = none, 1..5 = colour label
     latestId: null,
     viewerId: null,
     seen: new Set(),
     fresh: new Set(),
     rev: '',
+    srev: 0,
     histMode: 'none',   // 'none' | 'lum' | 'rgb'
     heat: false,
     highlight: false,
@@ -43,13 +46,19 @@
     `&r=${encodeURIComponent(state.rev || '')}`;
 
   function sorted() {
-    const arr = [...state.items.values()];
+    const arr = [...state.items.values()].filter(visible);
     if (state.sort === 'name') {
       arr.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     } else {
       arr.sort((a, b) => b.mtime - a.mtime);
     }
     return arr;
+  }
+
+  function visible(it) {
+    if (Number(it.rating || 0) < state.filterRating) return false;
+    if (state.filterColor >= 0 && Number(it.color || 0) !== state.filterColor) return false;
+    return true;
   }
 
   function latestItem() {
@@ -112,6 +121,7 @@
       case 'snapshot':
         state.items.clear();
         state.rev = msg.rev || '';
+        state.srev = msg.srev || 0;
         state.latestId = msg.latest || null;
         msg.items.forEach((it) => state.items.set(it.id, it));
         state.seen = new Set(msg.items.map((it) => it.id));
@@ -148,8 +158,25 @@
         state.latestId = msg.id;
         if (state.follow && state.items.has(msg.id)) openViewer(msg.id);
         break;
+      case 'resync':
+        // The server's event backlog no longer covers us: refetch everything.
+        state.srev = msg.srev || state.srev;
+        resyncFromServer();
+        break;
+      case 'preview_ready':
+        // A server-side thumbnail finished; nothing to redraw unless the grid
+        // image previously errored.
+        break;
     }
+    if (typeof msg.srev === 'number' && msg.srev > state.srev) state.srev = msg.srev;
     updateCount();
+  }
+
+  async function resyncFromServer() {
+    try {
+      const r = await fetch('/api/state', { cache: 'no-store' });
+      if (r.ok) handle(await r.json());
+    } catch { /* stay offline; EventSource keeps retrying */ }
   }
 
   // --------------------------------------------------------------------- grid
@@ -187,9 +214,36 @@
     nm.textContent = it.name;
     meta.append(nm);
     card.append(img, meta);
+    paintBadges(card, it);
     if (state.fresh.has(it.id)) paintNew(card);
     card.addEventListener('click', () => openViewer(it.id));
     return card;
+  }
+
+  const COLOR_NAMES = ['', 'red', 'yellow', 'green', 'blue', 'purple'];
+
+  function paintBadges(card, it) {
+    let b = card.querySelector('.badges');
+    if (!b) {
+      b = document.createElement('span');
+      b.className = 'badges';
+      card.appendChild(b);
+    }
+    const stars = Number(it.rating || 0);
+    const color = Number(it.color || 0);
+    b.textContent = '';
+    if (stars > 0) {
+      const s = document.createElement('span');
+      s.className = 'stars-mini';
+      s.textContent = '★'.repeat(Math.min(5, stars));
+      b.appendChild(s);
+    }
+    if (color > 0 && COLOR_NAMES[color]) {
+      const d = document.createElement('span');
+      d.className = 'color-dot tag-' + COLOR_NAMES[color];
+      b.appendChild(d);
+    }
+    b.classList.toggle('hidden', stars === 0 && color === 0);
   }
 
   function paintNew(card) {
@@ -201,16 +255,25 @@
   }
 
   function upsert(it, isNew) {
-    const card = state.cards.get(it.id);
+    let card = state.cards.get(it.id);
+    if (!visible(it)) {
+      if (card) {
+        card.remove();
+        state.cards.delete(it.id);
+      }
+      return;
+    }
     if (!card) {
       const c = makeCard(it);
       state.cards.set(it.id, c);
       grid.appendChild(c);
       placeCard(it.id);
+      card = c;
     } else {
       const img = card.querySelector('img');
       const want = imgUrl(it, 'thumb');
       if (img && img.getAttribute('src') !== want) img.src = want;
+      paintBadges(card, it);
     }
   }
 
@@ -231,7 +294,10 @@
   }
 
   function updateCount() {
-    countEl.textContent = `${state.items.size} 张`;
+    const shown = sorted().length;
+    countEl.textContent = shown === state.items.size
+      ? `${state.items.size} 张`
+      : `${shown} / ${state.items.size} 张`;
     emptyEl.classList.toggle('hidden', state.items.size > 0);
     document.title = `CL Review · ${state.items.size}`;
   }
@@ -616,6 +682,7 @@
     clip.classList.add('hidden');
     histoPanel.classList.add('hidden');
     heatLegend.classList.add('hidden');
+    $('#exif-panel').classList.add('hidden');
   }
 
   function renderHud(it) {
@@ -626,6 +693,48 @@
     syncFollowUi();
     syncAnalysisUi();
     syncSelectionUi(it);
+    if (!$('#exif-panel').classList.contains('hidden')) renderExif(it);
+  }
+
+  function fmtShutter(v) {
+    const s = Number(v);
+    if (!s || !isFinite(s) || s <= 0) return '';
+    return s >= 1 ? `${s} s` : `1/${Math.round(1 / s)} s`;
+  }
+
+  function exifRows(it) {
+    const rows = [];
+    const push = (k, v) => {
+      if (v === undefined || v === null || v === '') return;
+      rows.push([k, String(v)]);
+    };
+    push('文件', it.name);
+    push('相机', [it.make, it.model].filter(Boolean).join(' '));
+    push('镜头', it.lens);
+    push('ISO', it.iso);
+    push('快门', fmtShutter(it.shutter_s));
+    push('光圈', it.aperture ? `f/${it.aperture}` : '');
+    push('焦距', it.focal_mm ? `${it.focal_mm} mm` : '');
+    push('拍摄时间', it.taken_at);
+    push('方向', it.orientation);
+    push('星级', Number(it.rating || 0));
+    push('颜色', ['无', '红', '黄', '绿', '蓝', '紫'][Number(it.color || 0)] || '无');
+    push('XMP', ({ pending: '写入中', written: '已写入', error: '写入失败',
+                   local: '仅本地' })[it.xmp_status || 'local'] || '仅本地');
+    return rows;
+  }
+
+  function renderExif(it) {
+    const list = $('#exif-list');
+    if (!list) return;
+    list.textContent = '';
+    exifRows(it).forEach(([k, v]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      list.append(dt, dd);
+    });
   }
 
   function syncSelectionUi(it) {
@@ -934,6 +1043,43 @@
     e.stopPropagation(); if (state.viewerId) setMeta(state.viewerId, { color: Number(b.dataset.color) });
   }));
   $('#close').addEventListener('click', closeViewer);
+  const exifPanel = $('#exif-panel');
+  $('#exifBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const show = exifPanel.classList.contains('hidden');
+    exifPanel.classList.toggle('hidden', !show);
+    if (show && state.viewerId) renderExif(state.items.get(state.viewerId));
+  });
+  $('#exifClose').addEventListener('click', (e) => {
+    e.stopPropagation();
+    exifPanel.classList.add('hidden');
+  });
+
+  // V5 filters: rating threshold + colour label. Filtering only changes what
+  // the grid/viewer lists; selection data is never modified here.
+  const filtersEl = $('#filters');
+  $('#filter').addEventListener('click', (e) => {
+    e.stopPropagation();
+    filtersEl.classList.toggle('hidden');
+  });
+  const rateChips = document.querySelectorAll('.f-rate');
+  const colorChips = document.querySelectorAll('.f-color');
+  const syncFilterChips = () => {
+    rateChips.forEach((b) => b.classList.toggle('on', Number(b.dataset.min) === state.filterRating));
+    colorChips.forEach((b) => b.classList.toggle('on', Number(b.dataset.color) === state.filterColor));
+  };
+  rateChips.forEach((b) => b.addEventListener('click', () => {
+    state.filterRating = Number(b.dataset.min);
+    syncFilterChips();
+    rebuild();
+  }));
+  colorChips.forEach((b) => b.addEventListener('click', () => {
+    state.filterColor = Number(b.dataset.color);
+    syncFilterChips();
+    rebuild();
+  }));
+  syncFilterChips();
+
   $('#reload').addEventListener('click', () => {
     if (window.C1Host && typeof window.C1Host.reloadUi === 'function') {
       window.C1Host.reloadUi();
