@@ -40,7 +40,8 @@ $common = @(
     "--noconfirm", "--clean", "--windowed",
     "--icon", "asset\icon.ico",
     "--collect-all", "pillow_jxl", "--collect-all", "pillow_heif",
-    "--collect-all", "rawpy",
+    "--collect-all", "rawpy", "--collect-all", "watchfiles",
+    "--collect-all", "watchfiles",
     "--add-data", "static;static",
     "--version-file", "build\version_info.txt",
     "app.py"

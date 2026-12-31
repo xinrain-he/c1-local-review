@@ -38,7 +38,8 @@ python -m pip install --quiet -r requirements.txt pyinstaller \
 pyinstaller --noconfirm --clean --windowed \
   --name "$NAME" \
   --icon "asset/icon.icns" \
-  --collect-all pillow_jxl --collect-all pillow_heif --collect-all rawpy \
+  --collect-all pillow_jxl --collect-all pillow_heif --collect-all rawpy --collect-all watchfiles \
+  --collect-all watchfiles \
   --add-data "static:static" \
   --add-data "asset:asset" \
   app.py
