@@ -625,6 +625,14 @@
     vcounter.textContent = idx >= 0 ? `${idx + 1} / ${list.length}` : `${list.length} 张`;
     syncFollowUi();
     syncAnalysisUi();
+    syncSelectionUi(it);
+  }
+
+  function syncSelectionUi(it) {
+    document.querySelectorAll('[data-rating]').forEach((b) => b.classList.toggle('on', Number(b.dataset.rating) === Number(it.rating || 0)));
+    document.querySelectorAll('[data-color]').forEach((b) => b.classList.toggle('on', Number(b.dataset.color) === Number(it.color || 0)));
+    const status = $('#xmp-status');
+    if (status) status.textContent = ({pending:'XMP写入中', written:'XMP已写入', error:'XMP写入失败', local:'仅本地保存'})[it.xmp_status || 'local'] || '仅本地保存';
   }
 
   function loadPhoto(it) {
@@ -654,7 +662,7 @@
     upsert(it, false);
     if (state.viewerId === id) {
       renderHud(it);
-      loadPhoto(it);
+      if (patch.rotate !== undefined || patch.rotate_by !== undefined) loadPhoto(it);
     }
     try {
       await fetch('/api/meta', {
@@ -919,6 +927,12 @@
     setMeta(state.viewerId, { rotate_by: deg });
   }
 
+  document.querySelectorAll('[data-rating]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation(); if (state.viewerId) setMeta(state.viewerId, { rating: Number(b.dataset.rating) });
+  }));
+  document.querySelectorAll('[data-color]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation(); if (state.viewerId) setMeta(state.viewerId, { color: Number(b.dataset.color) });
+  }));
   $('#close').addEventListener('click', closeViewer);
   $('#reload').addEventListener('click', () => {
     if (window.C1Host && typeof window.C1Host.reloadUi === 'function') {

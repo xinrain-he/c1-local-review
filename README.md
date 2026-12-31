@@ -4,7 +4,7 @@ Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Captur
 
 解决的是 Capture Pilot 网页版"刷新慢"的问题：慢的根源是它每张图都让 Capture One 现场渲染全尺寸 JPEG，还带 `timestamp` 破缓存、用 base64 传输。这个服务把这三件事全部绕开。
 
-> **V3.0.0 Phase 0 测试版（2026-12-31）**：基于 v2.6.0 的兼容性硬化，不改 API/SSE 字段、不改默认 preview、不改 RAW/ICC/EXIF 输出。新增静态与 RAW 路径边界、POST JSON 64KiB 上限、内存图片缓存 256MiB 字节上限、含 size/mtime_ns/RENDER_REV/quality/preview 的完整缓存键。详见 [docs/v3-phase0-test-notes.md](docs/v3-phase0-test-notes.md)；路线见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+> **V4.0.0 测试版（2026-12-31）**：在 V3 Phase 0 硬化（路径边界 / POST 64KiB / 256MiB 内存缓存 / 完整缓存键）之上，新增选片评价与可选的 Capture One XMP sidecar 同步。默认仍是 embedded、XMP 写入仍默认关闭；不改 RAW/ICC/EXIF 输出。详见 [docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md) 与 [docs/selection-xmp.md](docs/selection-xmp.md)；后续路线见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
 
 ## 快速开始
 
@@ -101,7 +101,7 @@ xcode-select --install        # 只需一次
 服务端-only（不打开 GUI）在 macOS 上的 raw 自解码入口：
 
 ```bash
-dist/CLReview-v3.0.0.app/Contents/MacOS/CLReview-v3.0.0 --serve \
+dist/CLReview-v4.0.0.app/Contents/MacOS/CLReview-v4.0.0 --serve \
   --folder "/Volumes/Photos/拍摄目录" --preview raw
 ```
 默认仍是 `embedded`（机内嵌 JPEG）；`--preview raw` 是可选 SL3 专项 LibRaw/rawpy 自解码（约 14s/60MP）。
@@ -128,7 +128,7 @@ dist/CLReview-v3.0.0.app/Contents/MacOS/CLReview-v3.0.0 --serve \
 GUI 固定 `embedded`；CLI `--preview` 默认 `embedded`。另有一个**显式开启的实验性 RAW 自解码**：
 
 ```powershell
-CLReview-v3.0.0.exe --serve --folder "D:\拍摄目录" --preview raw
+CLReview-v4.0.0.exe --serve --folder "D:\拍摄目录" --preview raw
 ```
 
 `--preview raw` 走 rawpy 0.28.0 / LibRaw 0.22.2 线性 16 位解码（相机 WB、`no_auto_bright=1`、`gamma=(1,1)`、sRGB），
@@ -384,11 +384,20 @@ cd c1-local-review\tools
 2. 看界面日志有没有 `[watch] +1`。有就是服务看到了，问题在预览或网络；没有就是文件不在监听范围内。
 3. 客户端顶部出现红色"连接断开"提示时，服务重启后会自动重连并补拉列表。
 
-## V3 Phase 0 测试与兼容回归
+## V4 选片评价与 Capture One XMP 同步
 
-- `python -m unittest discover -s tests -v`：当前 10 tests（1 项 Windows symlink 权限相关 skip）。
-- 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键 5 个维度、子秒 mtime 变化、POST 64KiB 精确边界与 413。
-- 本次只做 Stage 0；Stage 1–5（并发队列、SSE 独立锁、原生目录监听、专业审片能力、安全模型）尚未实现。升级路线的兼容验收门槛见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+- 审片大图支持 0–5 星，以及无/红/黄/绿/蓝/紫颜色标签；评价先写入 CLReview 本地 JSON，再做可选 XMP 写入。
+- XMP 写入默认关闭；macOS GUI 勾选「同步评价到 Capture One (XMP)」或命令行加 `--write-xmp` 才开启。
+- 后台队列合并同一照片的连续修改（只写最后状态），失败最多重试 3 次，大图底部显示「仅本地保存 / XMP写入中 / XMP已写入 / XMP写入失败」。
+- 只更新同名 `.xmp` 的 `xmp:Rating` 与 `xmp:Label`，保留可解析的其它属性；临时文件 + `os.replace` 原子替换。首次启用请先在测试 Session/副本验证 Capture One 的 Sidecar XMP / Load Metadata 行为。
+- 不直接写 Capture One Catalog；「XMP已写入」只表示 sidecar 落盘成功，不代表 Capture One 已读取。
+- 详细实现与风险见 [docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md)；V3 的 Phase 0 硬化仍在，回归汇总 [docs/v3-phase0-test-notes.md](docs/v3-phase0-test-notes.md)。
+
+## 测试与兼容回归
+
+- `python -m unittest discover -s tests -v`：当前 16 tests（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、XMP writer、选片 API 与 XMP 队列竞态。
+- 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键各维度、子秒 mtime 变化、POST 64KiB 精确边界与 413、评分/色标取值校验、XMP 可选项、保留既有 XMP 属性。
+- Stage 1–5 的并发队列、SSE 独立锁、原生目录监听、安全模型等仍未实现；升级路线与兼容门槛见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
 
 ## 许可证
 

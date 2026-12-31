@@ -447,6 +447,9 @@ class App:
         self.raw_only_var = tk.BooleanVar(value=self.settings.get("raw_only", True))
         ttk.Checkbutton(opts, text="只显示 RAW", variable=self.raw_only_var).pack(
             side="right", padx=(0, 14))
+        self.write_xmp_var = tk.BooleanVar(value=self.settings.get("write_xmp", False))
+        ttk.Checkbutton(opts, text="同步评价到 Capture One (XMP)",
+                        variable=self.write_xmp_var).pack(side="right", padx=(0, 14))
         self.startup_var = tk.BooleanVar(value=startup_enabled())
         if IS_WIN:
             ttk.Checkbutton(opts, text="开机自启", variable=self.startup_var,
@@ -599,7 +602,8 @@ class App:
                              interval2=float(self.interval_var.get()),
                              autostart=bool(self.autostart_var.get()),
                              follow3=bool(self.autofollow_var.get()),
-                             raw_only=bool(self.raw_only_var.get()))
+                             raw_only=bool(self.raw_only_var.get()),
+                             write_xmp=bool(self.write_xmp_var.get()))
         self.save_settings()
         self.clear_log()
         self.append_log("启动服务…")
@@ -619,7 +623,7 @@ class App:
                 log_path=self.log_path,
                 all_images=not bool(self.raw_only_var.get()),
                 preview_source="embedded",
-                write_xmp=False,
+                write_xmp=bool(self.write_xmp_var.get()),
             )
         except OSError as exc:
             self.trace("bind failed: %s" % exc)

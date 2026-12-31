@@ -255,3 +255,13 @@ main#grid {
   #histo { width: min(300px, 38vw); }
   #heat-legend { width: min(250px, 30vw); }
 }
+
+/* Selection controls */
+#hud .selection { flex-wrap: wrap; }
+#hud .selection-label, #hud .selection-status { color: #fff; font-size: 11px; opacity: .85; text-shadow: 0 1px 3px #000; }
+#hud .selection .pill.on { background: rgba(35,95,55,.92); border-color: #68d391; color: #fff; }
+#hud .selection .tag-red.on { background: #9b2525; }
+#hud .selection .tag-yellow.on { background: #8a7114; }
+#hud .selection .tag-green.on { background: #176b3a; }
+#hud .selection .tag-blue.on { background: #174f91; }
+#hud .selection .tag-purple.on { background: #65318d; }

@@ -75,5 +75,34 @@ class MemoryCacheTests(unittest.TestCase):
         self.assertFalse(server.image_cache)
 
 
+class XmpSelectionTests(unittest.TestCase):
+    def test_write_sidecar_sets_rating_and_color_label(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as root:
+            photo = os.path.join(root, "IMG_0001.CR3")
+            with open(photo, "wb") as f:
+                f.write(b"raw")
+            self.assertTrue(server.write_sidecar(photo, 5, 3))
+            sidecar = os.path.join(root, "IMG_0001.xmp")
+            tree = ET.parse(sidecar)
+            ns = {"xmp": server.XMP_NS["xmp"]}
+            desc = tree.find(".//rdf:Description", server.XMP_NS)
+            self.assertEqual(desc.get("{%s}Rating" % server.XMP_NS["xmp"]), "5")
+            self.assertEqual(desc.get("{%s}Label" % server.XMP_NS["xmp"]), "Green")
+
+    def test_write_sidecar_preserves_existing_xmp_properties(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as root:
+            photo = os.path.join(root, "IMG_0002.CR3")
+            sidecar = os.path.join(root, "IMG_0002.xmp")
+            with open(photo, "wb") as f: f.write(b"raw")
+            with open(sidecar, "w", encoding="utf-8") as f:
+                f.write("""<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:xmp="http://ns.adobe.com/xap/1.0/"><rdf:RDF><rdf:Description rdf:about="" xmp:CreatorTool="ExistingTool"/></rdf:RDF></x:xmpmeta>""")
+            self.assertTrue(server.write_sidecar(photo, 4, 0))
+            desc = ET.parse(sidecar).find(".//rdf:Description", server.XMP_NS)
+            self.assertEqual(desc.get("{%s}CreatorTool" % server.XMP_NS["xmp"]), "ExistingTool")
+            self.assertEqual(desc.get("{%s}Rating" % server.XMP_NS["xmp"]), "4")
+
+
 if __name__ == "__main__":
     unittest.main()

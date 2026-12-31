@@ -41,6 +41,11 @@ items = {}          # id -> {"id","name","rel","size","mtime","rating","color"}
 _item_mtime_ns = {} # internal high-resolution mtime; deliberately not exposed in API payloads
 latest_id = [None]
 clients = set()     # queues of dict events
+_rating_write_lock = threading.Lock()
+_ratings_file_lock = threading.Lock()
+_rating_write_pending = {}  # id -> latest (path, rating, color)
+_rating_write_event = threading.Event()
+_xmp_worker_started = [False]
 last_error = [None]
 image_cache = OrderedDict()   # cache key -> bytes, least recently used first
 _image_key_counts = {}        # image id -> number of cached variants
@@ -89,13 +94,15 @@ def load_ratings():
 
 def save_ratings():
     os.makedirs(cfg.data, exist_ok=True)
-    data = {k: {"rating": v.get("rating", 0), "color": v.get("color", 0),
-                "rotate": v.get("rotate", 0), "seen": v.get("seen", 0)}
-            for k, v in items.items()}
-    tmp = ratings_path() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=0)
-    os.replace(tmp, ratings_path())
+    with state_lock:
+        data = {k: {"rating": v.get("rating", 0), "color": v.get("color", 0),
+                    "rotate": v.get("rotate", 0), "seen": v.get("seen", 0)}
+                for k, v in items.items()}
+    with _ratings_file_lock:
+        tmp = ratings_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=0)
+        os.replace(tmp, ratings_path())
 
 
 # ---------------------------------------------------------------------- events
@@ -199,6 +206,7 @@ def scan_once(first=False):
                 info["rating"] = 0
                 info["color"] = 0
                 info["rotate"] = 0
+                info["xmp_status"] = "local"
                 try:
                     meta = preview.raw_metadata(
                         os.path.join(cfg.folder, info["rel"]))
@@ -656,15 +664,39 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/meta":
             iid = body.get("id")
+            allowed = {"rating", "color"}
+            if not isinstance(iid, str) or not iid:
+                return self._json({"ok": False, "error": "missing id"}, 400)
+            patch = {k: body[k] for k in allowed if k in body}
+            if not patch:
+                return self._json({"ok": False, "error": "no supported metadata"}, 400)
+            try:
+                for key in ("rating", "color"):
+                    if key in patch:
+                        patch[key] = int(patch[key])
+                        if not 0 <= patch[key] <= 5:
+                            raise ValueError()
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "error": "invalid metadata value"}, 400)
             with state_lock:
                 item = items.get(iid)
-            if not item:
-                return self._json({"ok": False, "error": "unknown id"}, 404)
-            # Rating / colour tags were removed: they could not be kept in sync
-            # with Capture One, so the client no longer offers them.
+                if item is None:
+                    return self._json({"ok": False, "error": "unknown id"}, 404)
+                photo_path = os.path.join(cfg.folder, item["rel"])
+                if not _is_path_within(photo_path, cfg.folder):
+                    return self._json({"ok": False, "error": "unknown id"}, 404)
+                item.update(patch)
+                if cfg.write_xmp:
+                    item["xmp_status"] = "pending"
+                elif "xmp_status" not in item:
+                    item["xmp_status"] = "local"
+                result = dict(item)
             save_ratings()
-            broadcast({"type": "updated", "item": dict(item)})
-            return self._json({"ok": True, "item": item})
+            if cfg.write_xmp:
+                enqueue_xmp_write(iid, photo_path, result.get("rating", 0),
+                                  result.get("color", 0))
+            broadcast({"type": "updated", "item": result})
+            return self._json({"ok": True, "item": result})
 
         return self._json({"ok": False, "error": "not found"}, 404)
 
@@ -680,6 +712,49 @@ def lan_ips():
     except Exception:
         pass
     return ips
+
+
+def enqueue_xmp_write(iid, path, rating, color):
+    """Coalesce rapid edits: only the newest selection for a photo is written."""
+    with _rating_write_lock:
+        _rating_write_pending[iid] = (path, int(rating), int(color))
+        _rating_write_event.set()
+
+
+def xmp_writer_loop():
+    while True:
+        _rating_write_event.wait()
+        while True:
+            with _rating_write_lock:
+                if not _rating_write_pending:
+                    _rating_write_event.clear()
+                    break
+                iid, task = _rating_write_pending.popitem()
+            path, rating, color = task
+            ok = False
+            for attempt in range(3):
+                if write_sidecar(path, rating, color):
+                    ok = True
+                    break
+                time.sleep(0.25 * (attempt + 1))
+            # Keep the queue lock while recording the result: a new edit must
+            # not slip in between the `newer` check and the state transition.
+            with _rating_write_lock:
+                with state_lock:
+                    item = items.get(iid)
+                    if item:
+                        newer = iid in _rating_write_pending or (
+                            item.get("rating", 0), item.get("color", 0)) != (rating, color)
+                        if newer:
+                            item["xmp_status"] = "pending"
+                        else:
+                            item["xmp_status"] = "written" if ok else "error"
+                        updated = dict(item)
+                    else:
+                        newer = iid in _rating_write_pending
+                        updated = None
+            if updated and not newer:
+                broadcast({"type": "updated", "item": updated})
 
 
 XMP_NS = {
@@ -758,6 +833,9 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     cfg.log = log_path
     cfg.exts = preview.IMAGE_EXTS if all_images else preview.RAW_EXTS
     cfg.write_xmp = bool(write_xmp)
+    with _rating_write_lock:
+        _rating_write_pending.clear()
+        _rating_write_event.clear()
     requested = str(preview_source).lower()
     if requested not in ("cache", "embedded", "raw"):
         requested = "cache"
@@ -811,6 +889,9 @@ def start_background(folder, port=6866, host="0.0.0.0", interval=0.5, quality=90
     """
     _prepare(folder, port, host, interval, quality, depth, data, log_path,
              all_images, preview_source, write_xmp)
+    if write_xmp and not _xmp_worker_started[0]:
+        threading.Thread(target=xmp_writer_loop, daemon=True, name="xmp-writer").start()
+        _xmp_worker_started[0] = True
     _watcher_generation[0] += 1
     _stop_event.clear()
     threading.Thread(target=watch_loop, args=(_watcher_generation[0],), daemon=True).start()
@@ -862,6 +943,9 @@ def main():
     _prepare(args.folder, args.port, args.host, args.interval, args.quality,
              args.depth, args.data, args.log, args.all_images, args.preview,
              args.write_xmp)
+    if args.write_xmp and not _xmp_worker_started[0]:
+        threading.Thread(target=xmp_writer_loop, daemon=True, name="xmp-writer").start()
+        _xmp_worker_started[0] = True
     _watcher_generation[0] += 1
     _stop_event.clear()
     threading.Thread(target=watch_loop, args=(_watcher_generation[0],), daemon=True).start()

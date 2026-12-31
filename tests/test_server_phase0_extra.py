@@ -108,7 +108,7 @@ class PostLimitPhase0Tests(unittest.TestCase):
         server.items = self._items
 
     def test_exactly_64k_json_is_read(self):
-        base = json.dumps({"id": "phase0-missing"}).encode("utf-8")
+        base = json.dumps({"id": "phase0-missing", "rating": 3}).encode("utf-8")
         body = base + b" " * (server.MAX_POST_BYTES - len(base))
         conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
         conn.request("POST", "/api/meta", body=body,
