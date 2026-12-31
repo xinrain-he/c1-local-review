@@ -93,8 +93,16 @@ xcode-select --install        # 只需一次
 ./build-macos.sh
 ```
 
-脚本会建虚拟环境、装 Pillow/PyInstaller，产出
+脚本会建虚拟环境、装 `requirements.txt`（含 v2.6.0 的 rawpy/LibRaw）、PyInstaller，并收集 `rawpy`，产出
 `dist/CLReview-v<版本>.app` 和 `dist/CLReview-v<版本>-macos-arm64.zip`。
+
+服务端-only（不打开 GUI）在 macOS 上的 raw 自解码入口：
+
+```bash
+dist/CLReview-v2.6.0.app/Contents/MacOS/CLReview-v2.6.0 --serve \
+  --folder "/Volumes/Photos/拍摄目录" --preview raw
+```
+默认仍是 `embedded`（机内嵌 JPEG）；`--preview raw` 是可选 SL3 专项 LibRaw/rawpy 自解码（约 14s/60MP）。
 
 前置条件：
 
@@ -107,7 +115,7 @@ xcode-select --install        # 只需一次
 `xattr -dr com.apple.quarantine /Applications/CLReview-v<版本>.app`。
 系统问"是否允许接受传入网络连接"时选**允许**，否则手机连不上。
 
-也可以用 `.github/workflows/build-macos.yml` 在 GitHub 的 `macos-14`（Apple Silicon）
+也可以用 `.github/workflows/build-macos.yml` 在 GitHub 的 `macos-15`（Apple Silicon）
 上构建，推 `v*` 标签即可下载产物。
 
 > 未签名/公证的 app 在别人机器上仍会被拦。对外分发需要 Apple Developer ID + 公证。

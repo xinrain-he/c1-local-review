@@ -33,12 +33,12 @@ python -m pip install --quiet --upgrade pip
 # pillow-jxl-plugin is optional (only the hidden cache preview path uses it);
 # fall back to plain Pillow when no wheel exists for this architecture.
 python -m pip install --quiet -r requirements.txt pyinstaller \
-  || python -m pip install --quiet Pillow pyinstaller
+  || python -m pip install --quiet Pillow pillow-heif rawpy pyinstaller
 
 pyinstaller --noconfirm --clean --windowed \
   --name "$NAME" \
   --icon "asset/icon.icns" \
-  --collect-all pillow_jxl --collect-all pillow_heif \
+  --collect-all pillow_jxl --collect-all pillow_heif --collect-all rawpy \
   --add-data "static:static" \
   --add-data "asset:asset" \
   app.py
