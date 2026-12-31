@@ -34,15 +34,19 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
 
 SIZES = {"thumb": 360, "grid": 1200, "full": 2560}
+MAX_POST_BYTES = 64 * 1024
 
 state_lock = threading.RLock()
 items = {}          # id -> {"id","name","rel","size","mtime","rating","color"}
+_item_mtime_ns = {} # internal high-resolution mtime; deliberately not exposed in API payloads
 latest_id = [None]
 clients = set()     # queues of dict events
 last_error = [None]
 image_cache = OrderedDict()   # cache key -> bytes, least recently used first
 _image_key_counts = {}        # image id -> number of cached variants
-MEM_IMAGE_MAX = 100           # keep the latest 100 images in memory (LRU)
+MEM_IMAGE_MAX = 100           # keep at most 100 distinct images in memory (LRU)
+MEM_IMAGE_BYTES_MAX = 256 * 1024 * 1024  # hard cap for decoded JPEG bytes (256 MiB)
+_image_cache_bytes = [0]
 
 cfg = argparse.Namespace()
 
@@ -162,6 +166,7 @@ def iter_images(root, max_depth=6):
 
 def scan_once(first=False):
     found = {}
+    found_mtime_ns = {}
     try:
         with os.scandir(cfg.folder):
             pass
@@ -183,10 +188,12 @@ def scan_once(first=False):
         iid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:16]
         found[iid] = {"id": iid, "name": entry.name, "rel": rel,
                       "size": st.st_size, "mtime": st.st_mtime}
+        found_mtime_ns[iid] = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
 
     added, changed, removed = [], [], []
     with state_lock:
         for iid, info in found.items():
+            ns = found_mtime_ns[iid]
             cur = items.get(iid)
             if cur is None:
                 info["rating"] = 0
@@ -206,23 +213,28 @@ def scan_once(first=False):
                 # card keeps its camera timestamp, so compare arrival time too.
                 info["seen"] = info["mtime"] if first else time.time()
                 items[iid] = info
+                _item_mtime_ns[iid] = ns
                 added.append(info)
-            elif (cur["size"], cur["mtime"]) != (info["size"], info["mtime"]):
-                try:
-                    meta = preview.raw_metadata(
-                        os.path.join(cfg.folder, info["rel"]))
-                except Exception:
-                    meta = {}
-                cur.update(size=info["size"], mtime=info["mtime"],
-                           make=meta.get("make") or "",
-                           model=meta.get("model") or "")
-                for key in ("iso", "shutter_s", "aperture", "focal_mm",
-                            "lens", "taken_at", "orientation"):
-                    cur[key] = meta.get(key)
-                changed.append(cur)
+            else:
+                prev_ns = _item_mtime_ns.get(iid, int(cur["mtime"] * 1e9))
+                if cur["size"] != info["size"] or prev_ns != ns:
+                    try:
+                        meta = preview.raw_metadata(
+                            os.path.join(cfg.folder, info["rel"]))
+                    except Exception:
+                        meta = {}
+                    cur.update(size=info["size"], mtime=info["mtime"],
+                               make=meta.get("make") or "",
+                               model=meta.get("model") or "")
+                    for key in ("iso", "shutter_s", "aperture", "focal_mm",
+                                "lens", "taken_at", "orientation"):
+                        cur[key] = meta.get(key)
+                    changed.append(cur)
+                _item_mtime_ns[iid] = ns
         for iid in list(items):
             if iid not in found:
                 removed.append(items.pop(iid))
+                _item_mtime_ns.pop(iid, None)
 
         if items:
             latest_id[0] = max(
@@ -268,27 +280,43 @@ def image_cache_dir():
     return os.path.join(cfg.data, "imgcache", tag)
 
 
+def _image_cache_key(item, kind, rotate=0):
+    """One key shape for memory/disk, including all inputs that change pixels."""
+    mtime_ns = _item_mtime_ns.get(item["id"], int(float(item["mtime"]) * 1e9))
+    return (item["id"], mtime_ns, item.get("size", 0), kind, rotate,
+            preview.RENDER_REV, cfg.quality, cfg.preview_source)
+
+
 def _disk_cache_path(item, kind, rotate):
-    raw = "%s|%s|%s|%s|%s|%s|%s|%s" % (
-        item["id"], int(item["mtime"]), item["size"], kind, rotate,
-        preview.RENDER_REV, cfg.quality, cfg.preview_source)
+    raw = "|".join(str(x) for x in _image_cache_key(item, kind, rotate))
     name = hashlib.sha1(raw.encode("utf-8")).hexdigest() + ".jpg"
     return os.path.join(image_cache_dir(), name)
 
 
 def _remember_image(key, data):
+    """Remember rendered bytes under both an image-count and byte budget.
+
+    Large full-size previews can be several MiB each, so a count-only LRU
+    allowed memory use to grow unpredictably. Evict least-recently-used
+    variants until both limits are satisfied.
+    """
     with state_lock:
-        if key in image_cache:
-            image_cache.move_to_end(key)
+        old = image_cache.pop(key, None)
+        if old is not None:
+            _image_cache_bytes[0] -= len(old)
             image_cache[key] = data
-            return
-        image_cache[key] = data
-        iid = key[0]
-        _image_key_counts[iid] = _image_key_counts.get(iid, 0) + 1
-        # Evict whole images from the LRU end until at most 100 distinct
-        # images (any number of size/rotation variants each) remain.
-        while len(_image_key_counts) > MEM_IMAGE_MAX:
-            old_key, _ = image_cache.popitem(last=False)
+            _image_cache_bytes[0] += len(data)
+        else:
+            image_cache[key] = data
+            iid = key[0]
+            _image_key_counts[iid] = _image_key_counts.get(iid, 0) + 1
+            _image_cache_bytes[0] += len(data)
+
+        while image_cache and (
+                len(_image_key_counts) > MEM_IMAGE_MAX or
+                _image_cache_bytes[0] > MEM_IMAGE_BYTES_MAX):
+            old_key, old_data = image_cache.popitem(last=False)
+            _image_cache_bytes[0] -= len(old_data)
             old_id = old_key[0]
             left = _image_key_counts.get(old_id, 1) - 1
             if left <= 0:
@@ -307,6 +335,7 @@ def clear_memory_cache():
     with state_lock:
         image_cache.clear()
         _image_key_counts.clear()
+        _image_cache_bytes[0] = 0
 
 
 def clear_disk_cache():
@@ -348,7 +377,7 @@ def get_image(item, kind):
     # Follow the camera's EXIF orientation only. Legacy manual-rotation
     # metadata is ignored so the preview never gets a second rotation.
     rotate = 0
-    key = (item["id"], item["mtime"], kind, rotate, cfg.preview_source)
+    key = _image_cache_key(item, kind, rotate)
     owner = None
     # Single-flight: if several clients ask for the same uncached image/size
     # at once, only the first renders it; the others wait for the result.
@@ -380,6 +409,8 @@ def get_image(item, kind):
             except OSError:
                 pass
         path = os.path.join(cfg.folder, item["rel"])
+        if not _is_path_within(path, cfg.folder):
+            raise FileNotFoundError("image path escapes the watched folder")
         data = preview.render(path, SIZES.get(kind, 1200), cfg.quality, rotate=rotate)
         if disk:
             try:
@@ -401,6 +432,20 @@ def get_image(item, kind):
 
 
 # ---------------------------------------------------------------------- server
+def _is_path_within(path, root):
+    """Return True only when the resolved path is inside the resolved root.
+
+    commonpath avoids the prefix collision in checks such as
+    '/photos-evil'. realpath also prevents symlinks escaping the share root.
+    """
+    try:
+        resolved_path = os.path.realpath(path)
+        resolved_root = os.path.realpath(root)
+        return os.path.commonpath((resolved_path, resolved_root)) == resolved_root
+    except (OSError, ValueError):
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -445,6 +490,8 @@ class Handler(BaseHTTPRequestHandler):
                 item = items.get(iid)
             if not item:
                 return self._send(404, b"not found")
+            if not _is_path_within(os.path.join(cfg.folder, item["rel"]), cfg.folder):
+                return self._send(404, b"not found")
             try:
                 data = get_image(item, (qs.get("s") or ["grid"])[0])
             except Exception as exc:
@@ -471,7 +518,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 folder = os.path.realpath(cfg.folder)
                 full = os.path.realpath(os.path.join(cfg.folder, item["rel"]))
-                if not full.startswith(folder + os.sep) or not os.path.isfile(full):
+                if not _is_path_within(full, folder) or full == folder or not os.path.isfile(full):
                     return self._send(404, b"not found")
                 return self.serve_raw(item, full)
             except OSError:
@@ -540,8 +587,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def serve_static(self, path):
-        full = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
-        if not full.startswith(STATIC) or not os.path.isfile(full):
+        full = os.path.realpath(os.path.join(STATIC, path.lstrip("/")))
+        if not _is_path_within(full, STATIC) or full == os.path.realpath(STATIC) or not os.path.isfile(full):
             return self._send(404, b"not found")
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         with open(full, "rb") as f:
@@ -593,7 +640,17 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return self._json({"ok": False, "error": "bad json"}, 400)
+        if length < 0:
+            return self._json({"ok": False, "error": "bad json"}, 400)
+        if length > MAX_POST_BYTES:
+            self.close_connection = True
+            return self._json({"ok": False, "error": "request too large"}, 413)
+        try:
             body = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("JSON object required")
         except Exception:
             return self._json({"ok": False, "error": "bad json"}, 400)
 
@@ -711,6 +768,7 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
 
     with state_lock:
         items.clear()
+        _item_mtime_ns.clear()
         clients.clear()
         latest_id[0] = None
         last_error[0] = None

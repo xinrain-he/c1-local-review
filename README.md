@@ -4,6 +4,8 @@ Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Captur
 
 解决的是 Capture Pilot 网页版"刷新慢"的问题：慢的根源是它每张图都让 Capture One 现场渲染全尺寸 JPEG，还带 `timestamp` 破缓存、用 base64 传输。这个服务把这三件事全部绕开。
 
+> **V3.0.0 Phase 0 测试版（2026-12-31）**：基于 v2.6.0 的兼容性硬化，不改 API/SSE 字段、不改默认 preview、不改 RAW/ICC/EXIF 输出。新增静态与 RAW 路径边界、POST JSON 64KiB 上限、内存图片缓存 256MiB 字节上限、含 size/mtime_ns/RENDER_REV/quality/preview 的完整缓存键。详见 [docs/v3-phase0-test-notes.md](docs/v3-phase0-test-notes.md)；路线见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
+
 ## 快速开始
 
 ### 图形界面
@@ -93,13 +95,13 @@ xcode-select --install        # 只需一次
 ./build-macos.sh
 ```
 
-脚本会建虚拟环境、装 `requirements.txt`（含 v2.6.0 的 rawpy/LibRaw）、PyInstaller，并收集 `rawpy`，产出
+脚本会建虚拟环境、装 `requirements.txt`（含 v2.6.0+ 的 rawpy/LibRaw）、PyInstaller，并收集 `rawpy`，产出
 `dist/CLReview-v<版本>.app` 和 `dist/CLReview-v<版本>-macos-arm64.zip`。
 
 服务端-only（不打开 GUI）在 macOS 上的 raw 自解码入口：
 
 ```bash
-dist/CLReview-v2.6.0.app/Contents/MacOS/CLReview-v2.6.0 --serve \
+dist/CLReview-v3.0.0.app/Contents/MacOS/CLReview-v3.0.0 --serve \
   --folder "/Volumes/Photos/拍摄目录" --preview raw
 ```
 默认仍是 `embedded`（机内嵌 JPEG）；`--preview raw` 是可选 SL3 专项 LibRaw/rawpy 自解码（约 14s/60MP）。
@@ -126,7 +128,7 @@ dist/CLReview-v2.6.0.app/Contents/MacOS/CLReview-v2.6.0 --serve \
 GUI 固定 `embedded`；CLI `--preview` 默认 `embedded`。另有一个**显式开启的实验性 RAW 自解码**：
 
 ```powershell
-CLReview-v2.6.0.exe --serve --folder "D:\拍摄目录" --preview raw
+CLReview-v3.0.0.exe --serve --folder "D:\拍摄目录" --preview raw
 ```
 
 `--preview raw` 走 rawpy 0.28.0 / LibRaw 0.22.2 线性 16 位解码（相机 WB、`no_auto_bright=1`、`gamma=(1,1)`、sRGB），
@@ -381,6 +383,12 @@ cd c1-local-review\tools
 1. 确认监听的是**目录包**（或 Session 的 `Capture`），服务递归扫描 6 层。
 2. 看界面日志有没有 `[watch] +1`。有就是服务看到了，问题在预览或网络；没有就是文件不在监听范围内。
 3. 客户端顶部出现红色"连接断开"提示时，服务重启后会自动重连并补拉列表。
+
+## V3 Phase 0 测试与兼容回归
+
+- `python -m unittest discover -s tests -v`：当前 10 tests（1 项 Windows symlink 权限相关 skip）。
+- 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键 5 个维度、子秒 mtime 变化、POST 64KiB 精确边界与 413。
+- 本次只做 Stage 0；Stage 1–5（并发队列、SSE 独立锁、原生目录监听、专业审片能力、安全模型）尚未实现。升级路线的兼容验收门槛见 [docs/upgrade-plan-v2.6.0-compatible.md](docs/upgrade-plan-v2.6.0-compatible.md)。
 
 ## 许可证
 
