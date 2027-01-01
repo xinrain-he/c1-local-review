@@ -171,5 +171,19 @@ class DiskQuotaTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(root, "4.jpg")))
 
 
+class WritableDataDirTests(unittest.TestCase):
+    def test_falls_back_when_home_profile_denies_writes(self):
+        with tempfile.TemporaryDirectory() as base:
+            requested = os.path.join(base, "home", ".c1-local-review")
+            tmp = os.path.join(base, "tmp")
+            fallback = os.path.join(tmp, "C1LocalReview", "data")
+            with mock.patch.object(server, "writable_dir",
+                                   side_effect=lambda p: os.path.abspath(p) == os.path.abspath(fallback)), \
+                    mock.patch.object(server.tempfile, "gettempdir", return_value=tmp), \
+                    mock.patch.dict(os.environ, {"LOCALAPPDATA": ""}):
+                self.assertEqual(os.path.abspath(server.resolve_data_dir(requested)),
+                                 os.path.abspath(fallback))
+
+
 if __name__ == "__main__":
     unittest.main()

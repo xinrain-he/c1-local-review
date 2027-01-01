@@ -22,6 +22,7 @@ import queue
 import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +78,7 @@ _pending_add = {}                # iid -> (size, mtime_ns) while a file is still
 cfg = argparse.Namespace()
 
 _log_target = [None]
+_error_log_path = [None]
 
 
 def log(*parts):
@@ -99,6 +101,35 @@ def log(*parts):
         pass
 
 
+def log_exception(where, exc=None):
+    """Persist an unexpected server exception.
+
+    A windowed (no console) build discards the traceback that
+    BaseHTTPRequestHandler would print, which left failures such as a broken
+    /api/meta request invisible. Keep the last tracebacks in the data folder so
+    a user can send them back.
+    """
+    import traceback
+
+    try:
+        path = _error_log_path[0]
+        if not path:
+            base = getattr(cfg, "data", None) or os.path.join(
+                os.path.expanduser("~"), ".c1-local-review")
+            path = os.path.join(base, "server-errors.log")
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("---- %s %s\n" % (
+                time.strftime("%Y-%m-%d %H:%M:%S"), where))
+            f.write("".join(traceback.format_exception(
+                type(exc), exc, exc.__traceback__)) if exc else
+                "".join(traceback.format_exc()))
+            f.write("\n")
+        log("[error]", where, exc)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- persistence
 def ratings_path():
     tag = hashlib.sha1(os.path.abspath(cfg.folder).encode("utf-8")).hexdigest()[:10]
@@ -106,11 +137,20 @@ def ratings_path():
 
 
 def load_ratings():
-    try:
-        with open(ratings_path(), "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    candidates = [ratings_path()]
+    # Keep using ratings saved before a read-only-profile fallback moved the
+    # state directory (otherwise every photo would look unrated again).
+    legacy = os.path.join(os.path.expanduser("~"), ".c1-local-review",
+                          os.path.basename(ratings_path()))
+    if os.path.abspath(legacy) not in [os.path.abspath(p) for p in candidates]:
+        candidates.append(legacy)
+    for path in candidates:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            continue
+    return {}
 
 
 def save_ratings():
@@ -478,6 +518,49 @@ def _remember_image(key, data):
 def _cache_data_root():
     return getattr(cfg, "data", None) or os.path.join(os.path.expanduser("~"),
                                                       ".c1-local-review")
+
+
+def writable_dir(path):
+    """True when we can actually create files in ``path`` (ACL-aware)."""
+    try:
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".clreview-write-test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def resolve_data_dir(requested=None):
+    """Pick a writable state directory.
+
+    Some Windows setups (restricted user profiles, sandboxed launches, managed
+    machines) deny writes to ``%USERPROFILE%``. Ratings/XMP then failed with
+    EACCES while previews still worked, which looked like a photo permission
+    problem. Fall back to a writable location instead of failing every rating.
+    """
+    candidates = []
+    if requested:
+        candidates.append(requested)
+    home = os.path.join(os.path.expanduser("~"), ".c1-local-review")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(os.path.join(local, "C1LocalReview", "data"))
+    candidates.append(home)
+    if sys.platform == "darwin":
+        candidates.append(os.path.join(
+            os.path.expanduser("~"), "Library", "Application Support",
+            "C1LocalReview", "data"))
+    candidates.append(os.path.join(tempfile.gettempdir(), "C1LocalReview", "data"))
+    for path in candidates:
+        if writable_dir(path):
+            if requested and os.path.abspath(path) != os.path.abspath(requested):
+                log("[data] %s not writable; using %s" % (requested, path))
+            return path
+    raise RuntimeError("no writable state directory (tried: %s)" %
+                       ", ".join(candidates))
 
 
 def clear_memory_cache():
@@ -975,25 +1058,32 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError()
             except (TypeError, ValueError):
                 return self._json({"ok": False, "error": "invalid metadata value"}, 400)
-            with state_lock:
-                item = items.get(iid)
-                if item is None:
-                    return self._json({"ok": False, "error": "unknown id"}, 404)
-                photo_path = os.path.join(cfg.folder, item["rel"])
-                if not _is_path_within(photo_path, cfg.folder):
-                    return self._json({"ok": False, "error": "unknown id"}, 404)
-                item.update(patch)
+            try:
+                with state_lock:
+                    item = items.get(iid)
+                    if item is None:
+                        return self._json({"ok": False, "error": "unknown id"}, 404)
+                    photo_path = os.path.join(cfg.folder, item["rel"])
+                    if not _is_path_within(photo_path, cfg.folder):
+                        return self._json({"ok": False, "error": "unknown id"}, 404)
+                    item.update(patch)
+                    if cfg.write_xmp:
+                        item["xmp_status"] = "pending"
+                    elif "xmp_status" not in item:
+                        item["xmp_status"] = "local"
+                    result = dict(item)
+                save_ratings()
                 if cfg.write_xmp:
-                    item["xmp_status"] = "pending"
-                elif "xmp_status" not in item:
-                    item["xmp_status"] = "local"
-                result = dict(item)
-            save_ratings()
-            if cfg.write_xmp:
-                enqueue_xmp_write(iid, photo_path, result.get("rating", 0),
-                                  result.get("color", 0))
-            broadcast({"type": "updated", "item": result})
-            return self._json({"ok": True, "item": result})
+                    enqueue_xmp_write(iid, photo_path, result.get("rating", 0),
+                                      result.get("color", 0))
+                broadcast({"type": "updated", "item": result})
+                return self._json({"ok": True, "item": result})
+            except Exception as exc:
+                # Never drop the connection silently: persist the traceback
+                # (windowed builds have no console) and tell the client.
+                log_exception("/api/meta", exc)
+                return self._json({"ok": False, "error": "server error",
+                                   "detail": str(exc)[:200]}, 500)
 
         return self._json({"ok": False, "error": "not found"}, 404)
 
@@ -1113,6 +1203,7 @@ def write_sidecar(path, rating, color):
         return True
     except Exception as exc:
         log("[xmp] failed:", os.path.basename(sidecar), exc)
+        log_exception("[xmp] " + os.path.basename(sidecar), exc)
         return False
 
 
@@ -1128,8 +1219,12 @@ def _prepare(folder, port, host, interval, quality, depth, data, log_path,
     cfg.interval = interval
     cfg.quality = quality
     cfg.depth = depth
-    cfg.data = data or os.path.join(os.path.expanduser("~"), ".c1-local-review")
     cfg.log = log_path
+    # Resolve a writable state dir up front: ratings and XMP status are
+    # persisted there, and a read-only %USERPROFILE% used to make every
+    # /api/meta call fail as if the photo folder were read-only.
+    cfg.data = resolve_data_dir(data)
+    _error_log_path[0] = os.path.join(cfg.data, "server-errors.log")
     cfg.exts = preview.IMAGE_EXTS if all_images else preview.RAW_EXTS
     cfg.write_xmp = bool(write_xmp)
     try:
