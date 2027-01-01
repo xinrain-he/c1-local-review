@@ -6,6 +6,8 @@ Capture One 拍摄现场的**局域网看片服务**。不上云、不经 Captur
 
 > **V5.0.0 测试版（2027-01-01）**：在 V3 Phase 0 硬化与 V4 选片/XMP 之上，落地 V5 服务端运行时：状态修订号 `srev`、SSE `Last-Event-ID` 断线续传与 `resync`、渲染并发上限（4）与排队计数、原生文件事件（需 `pip install watchfiles`，否则自动回退轮询）、新图落盘稳定判定（`--stable-secs`）、缩略图后台预热、磁盘缓存配额与孤儿回收、`/api/health` 运行指标。默认仍是 embedded、XMP 写入默认关闭；不改 RAW/ICC/EXIF 输出。见 [docs/V5-blueprint.md](docs/V5-blueprint.md)、[docs/v4-selection-xmp-notes.md](docs/v4-selection-xmp-notes.md)。
 
+> **5.0.1 服务端补丁**：状态目录不可写时回退到可写位置（Windows `%LOCALAPPDATA%`/临时目录、macOS Application Support），`/api/meta` 异常不再静默断连；XMP 写入兼容 Capture One 的元素写法（`<xmp:Rating>`），不再产生属性+元素重复 Rating。详见 [docs/v5.0.1-notes.md](docs/v5.0.1-notes.md)。
+
 ## 快速开始
 
 ### 图形界面
@@ -412,7 +414,7 @@ cd c1-local-review\tools
 
 ## 测试与兼容回归
 
-- `python -m unittest discover -s tests -v`：当前 **22 tests**（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、V4 选片/XMP、V5 修订号/SSE 续传/稳定判定/磁盘配额。
+- `python -m unittest discover -s tests -v`：当前 **25 tests**（1 项 Windows symlink 权限相关 skip），覆盖 V3 Phase 0 硬化、V4 选片/XMP、V5 修订号/SSE 续传/稳定判定/磁盘配额、XMP 元素/属性两种写法。
 - 测试覆盖：path boundary（sibling 前缀 / symlink escape）、内存缓存字节 LRU、替换与清空计数、缓存键各维度、子秒 mtime 变化、POST 64KiB 精确边界与 413、评分/色标取值校验、XMP 可选项、保留既有 XMP 属性。
 - V5.0 服务端运行时已落地：渲染并发上限与排队计数、单写者状态修订号 `srev`、SSE `Last-Event-ID` 续传与慢客户端 `resync`、文件落盘稳定判定、缩略图后台预热、磁盘缓存配额/孤儿回收、可选原生文件事件（`pip install watchfiles`）、`/api/health` 运行指标。
 - 已用无头浏览器实测：3 张样本 → 选中 5★/绿色 → 卡片徽章 `★★★★★` + 色点 → 「★5」筛选 1 张、计数 `1 / 3 张` → 「全部」恢复 3 张；EXIF 抽屉可打开/关闭。

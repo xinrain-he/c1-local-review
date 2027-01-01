@@ -1181,17 +1181,55 @@ def write_sidecar(path, rating, color):
         rdf = root.find(".//rdf:RDF", XMP_NS)
         if rdf is None:
             rdf = ET.SubElement(root, "{%s}RDF" % XMP_NS["rdf"])
-        desc = rdf.find("rdf:Description", XMP_NS)
-        if desc is None:
-            desc = ET.SubElement(rdf, "{%s}Description" % XMP_NS["rdf"])
-            desc.set("{%s}about" % XMP_NS["rdf"], "")
+        descs = rdf.findall("rdf:Description", XMP_NS)
+        if not descs:
+            new_desc = ET.SubElement(rdf, "{%s}Description" % XMP_NS["rdf"])
+            new_desc.set("{%s}about" % XMP_NS["rdf"], "")
+            descs = [new_desc]
+        desc = descs[0]
 
-        desc.set("{%s}Rating" % XMP_NS["xmp"], str(int(rating)))
+        def set_property(tag, value, remove_if_empty=False):
+            """Update attribute or element form without leaving duplicates.
+
+            Capture One writes XMP properties as elements
+            (<xmp:Rating>5</xmp:Rating>), while other writers use attributes
+            (xmp:Rating="5"). Updating only the attribute left both values in
+            the same sidecar. If an element form exists, update it and drop any
+            duplicate attribute (and vice versa).
+            """
+            elems = []
+            for d in descs:
+                elems.extend(d.findall(tag))
+            attrs = [d for d in descs if tag in d.attrib]
+            if elems:
+                if remove_if_empty and not value:
+                    for d in descs:
+                        for e in list(d.findall(tag)):
+                            d.remove(e)
+                else:
+                    elems[0].text = value
+                    for d in descs:
+                        for e in list(d.findall(tag)):
+                            if e is not elems[0]:
+                                d.remove(e)
+                for d in attrs:
+                    d.attrib.pop(tag, None)
+            elif attrs:
+                if remove_if_empty and not value:
+                    for d in attrs:
+                        d.attrib.pop(tag, None)
+                else:
+                    attrs[0].attrib[tag] = value
+                    for d in attrs[1:]:
+                        d.attrib.pop(tag, None)
+            elif not (remove_if_empty and not value):
+                desc.set(tag, value)
+
+        rating_tag = "{%s}Rating" % XMP_NS["xmp"]
+        label_tag = "{%s}Label" % XMP_NS["xmp"]
+        set_property(rating_tag, str(int(rating)))
         label = COLOR_LABELS[color] if 0 <= color < len(COLOR_LABELS) else ""
-        if label:
-            desc.set("{%s}Label" % XMP_NS["xmp"], label)
-        else:
-            desc.attrib.pop("{%s}Label" % XMP_NS["xmp"], None)
+        set_property(label_tag, label, remove_if_empty=True)
 
         for prefix, uri in XMP_NS.items():
             ET.register_namespace(prefix, uri)
